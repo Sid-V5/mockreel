@@ -8,19 +8,21 @@ export interface Backdrop {
   color: string | null;
   /** Light papers get dark titles. */
   light: boolean;
+  /** Strength of the floor's reflection of the devices: a glossy studio floor. */
+  gloss: number;
 }
 
 export const BACKDROPS: Backdrop[] = [
-  { id: 'graphite', name: 'Graphite', color: '#3b3b3b', light: false },
-  { id: 'black', name: 'Black', color: '#141414', light: false },
-  { id: 'white', name: 'White', color: '#ececea', light: true },
-  { id: 'fog', name: 'Fog', color: '#b8bcc0', light: true },
-  { id: 'sand', name: 'Sand', color: '#cbbda5', light: true },
-  { id: 'butter', name: 'Butter', color: '#e8c55a', light: true },
-  { id: 'sage', name: 'Sage', color: '#8fa287', light: true },
-  { id: 'cobalt', name: 'Cobalt', color: '#2d4ea6', light: false },
-  { id: 'red', name: 'Red', color: '#b3332b', light: false },
-  { id: 'transparent', name: 'Transparent', color: null, light: false },
+  { id: 'graphite', name: 'Graphite', color: '#333334', light: false, gloss: 0.22 },
+  { id: 'black', name: 'Black', color: '#121212', light: false, gloss: 0.3 },
+  { id: 'white', name: 'White', color: '#ececea', light: true, gloss: 0 },
+  { id: 'fog', name: 'Fog', color: '#b8bcc0', light: true, gloss: 0 },
+  { id: 'sand', name: 'Sand', color: '#cbbda5', light: true, gloss: 0 },
+  { id: 'butter', name: 'Butter', color: '#e8c55a', light: true, gloss: 0 },
+  { id: 'sage', name: 'Sage', color: '#8fa287', light: true, gloss: 0 },
+  { id: 'cobalt', name: 'Cobalt', color: '#2d4ea6', light: false, gloss: 0.16 },
+  { id: 'red', name: 'Red', color: '#b3332b', light: false, gloss: 0.14 },
+  { id: 'transparent', name: 'Transparent', color: null, light: false, gloss: 0 },
 ];
 
 export const DEFAULT_BACKDROP = 'graphite';

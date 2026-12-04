@@ -49,6 +49,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | Goal | Flags |
 | --- | --- |
 | Classic launch video | `-p keynote -d laptop` |
+| Dramatic opener | `-p reveal -b black` (lights come up on the device) |
 | Product shot for a landing page | `-p hero -b white` |
 | Web app | `-d browser -p float -b fog` (the address bar shows the page's host; change it with `--address`) |
 | Mobile app | `-d phone -p flip -a 9:16` |
@@ -61,7 +62,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | README or docs | `-o demo.gif --size 960x540 --fps 20` |
 | Social image or thumbnail | `-o og.png --size 1200x630 --at 4` |
 
-- Shots: `keynote` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
+- Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
 - Devices: `laptop` `phone` `tablet` `browser`
 - Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`
 - Finishes: `silver` (default) `graphite` `midnight` `sand`

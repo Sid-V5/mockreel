@@ -1,6 +1,48 @@
 import * as THREE from 'three';
 import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
 import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
+
+/**
+ * A glossy studio floor: devices reflected in a third-resolution, mipmapped target,
+ * added over the paper with a blur that grows with distance and a fade toward the
+ * sweep. Only the devices are reflected, never the paper itself.
+ */
+const FloorReflectionShader = {
+  name: 'FloorReflection',
+  uniforms: {
+    color: { value: null },
+    tDiffuse: { value: null },
+    textureMatrix: { value: null },
+    strength: { value: 0 },
+  },
+  vertexShader: `
+    uniform mat4 textureMatrix;
+    varying vec4 vUv;
+    varying vec3 vWorld;
+    void main() {
+      vUv = textureMatrix * vec4(position, 1.0);
+      vec4 world = modelMatrix * vec4(position, 1.0);
+      vWorld = world.xyz;
+      gl_Position = projectionMatrix * viewMatrix * world;
+    }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float strength;
+    varying vec4 vUv;
+    varying vec3 vWorld;
+    void main() {
+      float r = length(vWorld.xz * vec2(0.8, 1.0));
+      float fade = 1.0 - smoothstep(0.4, 2.6, r);
+      fade *= smoothstep(-3.3, -2.0, vWorld.z); // gone before the floor curves into the wall
+      float lod = mix(0.6, 3.0, smoothstep(0.3, 2.4, r));
+      // Clamp: a specular highlight in the linear target would bloom into a glow.
+      vec3 c = min(textureLod(tDiffuse, vUv.xy / vUv.w, lod).rgb, vec3(0.6));
+      gl_FragColor = vec4(c * strength * fade, 1.0);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+    }`,
+};
 
 /**
  * The physical studio: a seamless paper sweep (cyclorama), softbox-style
@@ -225,11 +267,13 @@ export class StudioSet {
   readonly sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   readonly shadows: ContactShadows;
   readonly environment: THREE.Texture;
+  private floor: Reflector | null = null;
 
   constructor(
     readonly scene: THREE.Scene,
     renderer: THREE.WebGLRenderer,
     shadowResolution = 512,
+    reflections = true,
   ) {
     this.shadows = new ContactShadows(10, 10, 2.6, shadowResolution);
     this.environment = studioEnvironment(renderer);
@@ -245,6 +289,38 @@ export class StudioSet {
     this.shadows.group.position.y = 0.002;
     scene.add(this.shadows.group);
 
+    if (reflections) {
+      const floor = new Reflector(new THREE.PlaneGeometry(12, 9).rotateX(-Math.PI / 2), {
+        textureWidth: 512,
+        textureHeight: 512,
+        multisample: 0,
+        clipBias: 0.002,
+        shader: FloorReflectionShader,
+      });
+      const rt = floor.getRenderTarget();
+      rt.texture.generateMipmaps = true;
+      rt.texture.minFilter = THREE.LinearMipmapLinearFilter;
+      const mat = floor.material as THREE.ShaderMaterial;
+      mat.transparent = true;
+      mat.blending = THREE.AdditiveBlending;
+      mat.depthWrite = false;
+      floor.position.set(0, 0.001, 0.5);
+      floor.renderOrder = 0;
+      // Reflect the devices only: hide the paper and the shadow while the mirror renders.
+      const render = floor.onBeforeRender.bind(floor);
+      floor.onBeforeRender = (r, s, c, g, m, gr) => {
+        const paper = this.sweep.visible;
+        this.sweep.visible = false;
+        this.shadows.group.visible = false;
+        render(r, s, c, g, m, gr);
+        this.sweep.visible = paper;
+        this.shadows.group.visible = true;
+      };
+      floor.visible = false;
+      scene.add(floor);
+      this.floor = floor;
+    }
+
     // Key: a big soft spot — its falloff paints the sweep like a real softbox.
     const key = new THREE.SpotLight('#ffffff', 3.3, 0, 0.62, 1, 0);
     key.position.set(-4.5, 9.5, 7.5);
@@ -254,10 +330,37 @@ export class StudioSet {
     const rim = new THREE.DirectionalLight('#ffffff', 1.9);
     rim.position.set(4, 6, -8);
     const sky = new THREE.HemisphereLight('#ffffff', '#6b6b6b', 0.42);
-    scene.add(key, key.target, fill, rim, sky);
+    // A soft pool of light on the wall behind the device: separates the silhouette
+    // from the paper, the way a background light does in a product shoot.
+    const pool = new THREE.SpotLight('#ffffff', 2.4, 0, 0.55, 1, 0);
+    pool.position.set(0, 0.3, -1.2);
+    pool.target.position.set(0.6, 3.2, -9);
+    scene.add(key, key.target, fill, rim, sky, pool, pool.target);
   }
 
-  setPaper(color: string | null) {
+  /** The reflection target follows the canvas at a third of its size: it's blurred anyway. */
+  setSize(width: number, height: number) {
+    this.floor?.getRenderTarget().setSize(Math.max(2, Math.round(width / 3)), Math.max(2, Math.round(height / 3)));
+  }
+
+  /**
+   * Compiles the materials as the mirror pass draws them (into a linear target, no tone
+   * mapping), which differs from the canvas pass, so the first glossy frame doesn't stall.
+   */
+  compileReflection(renderer: THREE.WebGLRenderer, root: THREE.Object3D, camera: THREE.Camera): Promise<unknown> {
+    if (!this.floor) return Promise.resolve();
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.floor.getRenderTarget());
+    const done = renderer.compileAsync(root, camera, this.scene);
+    renderer.setRenderTarget(prev);
+    return done;
+  }
+
+  setPaper(color: string | null, gloss = 0) {
+    if (this.floor) {
+      this.floor.visible = color !== null && gloss > 0;
+      (this.floor.material as THREE.ShaderMaterial).uniforms.strength.value = gloss;
+    }
     this.sweep.visible = color !== null;
     if (color) this.sweep.material.color.set(color);
     // Shadows read darker on light paper; keep them soft on dark paper.
@@ -272,6 +375,7 @@ export class StudioSet {
     this.sweep.geometry.dispose();
     this.sweep.material.dispose();
     this.shadows.dispose();
+    this.floor?.dispose();
     this.environment.dispose();
   }
 }

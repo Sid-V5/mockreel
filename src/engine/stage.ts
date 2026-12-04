@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
-import { Device, makeDevice, type DeviceKind, type Finish } from './devices';
+import { Device, GLINT, makeDevice, type DeviceKind, type Finish } from './devices';
 import { DemoSource, type ScreenSource } from './media';
 import { easeOutCubic, range } from './motion';
 import { getPreset, type Shot } from './presets';
@@ -95,7 +95,8 @@ export class Stage {
     this.overlay = overlay ?? document.createElement('canvas');
     this.octx = this.overlay.getContext('2d')!;
 
-    this.set = new StudioSet(this.scene, this.renderer, opts.lite ? 256 : 512);
+    // Thumbnails skip the floor reflection: at 240 px it's invisible, and it's a second render.
+    this.set = new StudioSet(this.scene, this.renderer, opts.lite ? 256 : 512, !opts.lite);
 
     // Thumbnails are 240 px wide: a full-size demo screen would only cost paint and upload time.
     this.lite = !!opts.lite;
@@ -116,6 +117,8 @@ export class Stage {
     this.shotObj = {
       t: 0,
       p: 0,
+      exposure: 1,
+      glint: -1,
       duration: 1,
       devices: this.devices,
       camera: cam,
@@ -189,7 +192,7 @@ export class Stage {
     if (this.cfg.background !== this.paperKey) {
       this.paperKey = this.cfg.background;
       const b = getBackdrop(this.cfg.background);
-      this.set.setPaper(b.color);
+      this.set.setPaper(b.color, b.gloss);
       if (b.color) {
         this.bgColor.set(b.color).multiplyScalar(0.3);
         this.scene.background = this.bgColor;
@@ -244,6 +247,7 @@ export class Stage {
     return Promise.all([
       this.renderer.compileAsync(this.scene, this.camera),
       this.set.shadows.compile(this.renderer, this.scene),
+      this.set.compileReflection(this.renderer, this.scene, this.camera),
     ]).then(() => {});
   }
 
@@ -253,6 +257,7 @@ export class Stage {
       const d = this.deviceFor(k);
       if (this.devices.includes(d)) continue;
       await this.renderer.compileAsync(d, this.camera, this.scene);
+      await this.set.compileReflection(this.renderer, d, this.camera);
       // Its geometry may need a depth-pass variant the current cast didn't.
       this.scene.add(d);
       const shadows = this.set.shadows.compile(this.renderer, this.scene);
@@ -275,6 +280,7 @@ export class Stage {
     this.height = Math.max(2, Math.round(cssHeight * pixelRatio));
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(cssWidth, cssHeight, false);
+    this.set.setSize(this.width, this.height);
     this.overlayKey = REDRAW; // the overlay is resized when it next has titles to draw
     return true;
   }
@@ -297,7 +303,13 @@ export class Stage {
     s.t = t;
     s.duration = this.cfg.duration;
     s.p = Math.min(1, Math.max(0, t / this.cfg.duration));
+    s.exposure = 1;
+    s.glint = -1;
     getPreset(this.cfg.preset).apply(s);
+    this.renderer.toneMappingExposure = s.exposure;
+    GLINT.value = s.glint > 0 && s.glint < 1 ? -0.3 + s.glint * 1.6 : -9;
+    // The studio lights drift a little through every shot, so reflections slide along the metal.
+    this.scene.environmentRotation.y = (s.p - 0.5) * 0.6;
     cam.updateProjectionMatrix();
     for (const d of this.devices) d.refreshScreen();
   }
@@ -409,7 +421,7 @@ function disposeDevice(d: Device, keep: THREE.Texture) {
   d.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh) return;
-    m.geometry.dispose();
+    if (!m.geometry.userData.shared) m.geometry.dispose();
     for (const mat of Array.isArray(m.material) ? m.material : [m.material]) {
       // Screen maps are clones of a shared, ref-counted Source: disposing them is safe.
       for (const v of Object.values(mat)) if (v instanceof THREE.Texture && v !== keep) v.dispose();

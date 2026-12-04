@@ -12,6 +12,10 @@ export interface Shot {
   fit(target: Device | number): number;
   /** Point the camera from spherical coords around `target`. */
   orbit(target: THREE.Vector3, azimuthDeg: number, elevationDeg: number, distance: number): void;
+  /** Studio light level, 0 (dark) to 1. Screens stay lit. Reset to 1 every frame. */
+  exposure: number;
+  /** Progress of a light glint across the screens, 0 to 1; off outside that. Reset every frame. */
+  glint: number;
 }
 
 export interface Preset {
@@ -68,6 +72,27 @@ export const PRESETS: Preset[] = [
       const push = easeInOutSine(range(s.t, 0, s.duration));
       const rise = easeOutCubic(range(s.t, 0, s.duration * 0.6));
       s.orbit(focus(d), lerp(-14, 6, push), lerp(24, 9, rise), s.fit(d) * lerp(1.28, 0.98, push));
+      s.glint = easeInOutSine(range(s.t, 2.6, 3.7));
+    },
+  },
+  {
+    id: 'reveal',
+    name: 'Reveal',
+    blurb: 'Lights come up on the device as the camera rises, then a glint crosses the screen.',
+    duration: 6,
+    still: 0.85,
+    cast: (m) => [m],
+    apply(s) {
+      const d = s.devices[0];
+      reset(d);
+      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.02, 0.8));
+      d.rotation.y = lerp(deg(-30), deg(-14), easeOutCubic(range(s.t, 0, 4.5)));
+      if (d.kind !== 'laptop') d.rotation.x = deg(-6);
+      // The screen glows in the dark first; the studio fades up around it.
+      s.exposure = easeInOutSine(range(s.t, 0.3, 2.6));
+      s.glint = easeInOutSine(range(s.t, 3.0, 4.2));
+      const k = easeInOutCubic(range(s.t, 0, s.duration));
+      s.orbit(focus(d), lerp(-6, 12, k), lerp(3, 15, k), s.fit(d) * lerp(0.98, 1.12, k));
     },
   },
   {

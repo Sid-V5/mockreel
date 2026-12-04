@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { screenTexture, type ScreenSource } from './media';
 
 // All devices are procedural — no third-party models, no trademarks, MIT all
@@ -57,14 +58,14 @@ export function roundedPlane(w: number, h: number, r: number, segments = 10) {
  * shape units: brushed-metal anisotropy takes its direction and stretch from the UVs,
  * and the laptop's aluminium was tuned on box faces.
  */
-function extruded(w: number, h: number, r: number, depth: number, bevel: number, unitUv = false) {
+function extruded(w: number, h: number, r: number, depth: number, bevel: number, unitUv = false, curveSegments = 24, bevelSegments = 6) {
   const g = new THREE.ExtrudeGeometry(roundedRectShape(w - bevel * 2, h - bevel * 2, Math.max(0.001, r - bevel)), {
     depth,
     bevelEnabled: true,
     bevelThickness: bevel,
     bevelSize: bevel,
-    bevelSegments: 6,
-    curveSegments: 24,
+    bevelSegments,
+    curveSegments,
   });
   if (unitUv) {
     const pos = g.attributes.position;
@@ -101,6 +102,13 @@ function glassBlack() {
   });
 }
 
+/**
+ * Position of the light glint that sweeps diagonally across every screen, from about
+ * -0.3 (before the top-left corner) to 1.3 (past the bottom-right). Shots set it per
+ * frame; anything outside that range is off.
+ */
+export const GLINT = { value: -9 };
+
 function screenMaterial() {
   // Unlit content (true colours, no light glare) plus a faint additive
   // environment reflection so the glass still catches the studio as it moves.
@@ -111,7 +119,24 @@ function screenMaterial() {
   });
   m.envMap = Device.env;
   m.toneMapped = false;
-  return decodeSrgbMap(m);
+  decodeSrgbMap(m);
+  const decode = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, renderer) => {
+    decode(shader, renderer);
+    shader.uniforms.glint = GLINT;
+    shader.fragmentShader = `uniform float glint;\n${shader.fragmentShader.replace(
+      '#include <envmap_fragment>',
+      `#include <envmap_fragment>
+      #ifdef USE_MAP
+        // A soft diagonal band of light, as when a studio light slides across glass.
+        float along = (vMapUv.x + (1.0 - vMapUv.y) * 0.55) / 1.55;
+        float band = exp(-pow((along - glint) / 0.05, 2.0));
+        outgoingLight += vec3(0.16 * band);
+      #endif`,
+    )}`;
+  };
+  m.customProgramCacheKey = () => 'mockreel-screen';
+  return m;
 }
 
 /**
@@ -133,35 +158,68 @@ function decodeSrgbMap<M extends THREE.MeshBasicMaterial | THREE.MeshStandardMat
   return m;
 }
 
-function keyboardTexture(dark: string) {
-  const c = document.createElement('canvas');
-  c.width = 1024;
-  c.height = 420;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = dark;
-  ctx.fillRect(0, 0, c.width, c.height);
-  const rows = [14, 14, 13, 12, 11];
-  const kh = 62;
-  const gap = 10;
-  rows.forEach((n, r) => {
-    const y = 18 + r * (kh + gap);
-    const kw = (c.width - 36 - gap * (n - 1)) / n;
-    for (let i = 0; i < n; i++) {
-      ctx.fillStyle = '#0a0b0d';
-      ctx.beginPath();
-      ctx.roundRect(18 + i * (kw + gap), y, kw, kh, 8);
-      ctx.fill();
-    }
+/**
+ * Laptop key caps as one merged geometry, laid out in key units like a real
+ * keyboard: a short function row, the number row, three letter rows, and the
+ * bottom row with the space bar and the inverted-T arrows. Top surfaces sit at y = 0.
+ */
+const capsCache = new Map<number, { geometry: THREE.BufferGeometry; depth: number }>();
+
+/** Built once per width and shared by every laptop (all finishes, both GL contexts). */
+function keyCaps(width: number) {
+  let caps = capsCache.get(width);
+  if (!caps) {
+    caps = buildKeyCaps(width);
+    caps.geometry.userData.shared = true; // never disposed with a device
+    capsCache.set(width, caps);
+  }
+  return caps;
+}
+
+function buildKeyCaps(width: number) {
+  const u = width / 15;
+  const gap = u * 0.13;
+  const fnH = u * 0.58;
+  const cap = 0.0045;
+  const rows: number[][] = [
+    Array(14).fill(15 / 14),
+    [...Array(13).fill(1), 2],
+    [1.5, ...Array(12).fill(1), 1.5],
+    [1.75, ...Array(11).fill(1), 2.25],
+    [2.25, ...Array(10).fill(1), 2.75],
+    [1, 1, 1, 1.25, 5.5, 1.25, 1, 1, 1, 1],
+  ];
+  const depth = fnH + u * 5;
+  const parts: THREE.BufferGeometry[] = [];
+  const key = (x: number, z: number, w: number, d: number) => {
+    const g = extruded(w - gap, d - gap, Math.min(0.014, (d - gap) / 3), cap, 0.0012, false, 3, 1).rotateX(-Math.PI / 2);
+    g.translate(x + w / 2, -cap / 2 - 0.0012, z + d / 2);
+    parts.push(g);
+  };
+  let z = -depth / 2;
+  rows.forEach((row, r) => {
+    const d = r === 0 ? fnH : u;
+    let x = -width / 2;
+    row.forEach((n, i) => {
+      const w = n * u;
+      if (r === 5 && i >= 7) {
+        // Arrows: half-height left and right, up and down stacked in the middle.
+        if (i === 8) {
+          key(x, z, w, d / 2);
+          key(x, z + d / 2, w, d / 2);
+        } else if (i === 7 || i === 9) {
+          key(x, z + d / 2, w, d / 2);
+        }
+      } else {
+        key(x, z, w, d);
+      }
+      x += w;
+    });
+    z += d;
   });
-  // space bar row
-  const y = 18 + 5 * (kh + gap);
-  ctx.fillStyle = '#0a0b0d';
-  ctx.beginPath();
-  ctx.roundRect(330, y, 364, kh - 14, 8);
-  ctx.fill();
-  const t = new THREE.CanvasTexture(c); // sRGB, decoded by decodeSrgbMap
-  t.anisotropy = 8;
-  return t;
+  const merged = mergeGeometries(parts);
+  parts.forEach((g) => g.dispose());
+  return { geometry: merged, depth };
 }
 
 function urlBarTexture(url: string) {
@@ -262,7 +320,7 @@ export class Laptop extends Device {
   readonly kind = 'laptop';
   readonly screenAspect = 16 / 10;
   readonly size = 1.8;
-  readonly half: [number, number] = [1.6, 1.15];
+  readonly half: [number, number] = [1.6, 1.12];
   readonly lid = new THREE.Group();
 
   constructor(finish: Finish = 'silver') {
@@ -278,45 +336,64 @@ export class Laptop extends Device {
     base.position.y = T / 2;
     this.add(base);
 
-    const kb = new THREE.Mesh(
-      roundedPlane(W * 0.86, D * 0.36, 0.03),
-      decodeSrgbMap(new THREE.MeshStandardMaterial({ map: keyboardTexture(f.dark), roughness: 0.7, metalness: 0.2 })),
+    // Keyboard: a dark deck with real caps that catch the light.
+    const keys = keyCaps(W * 0.8);
+    const deckZ = -D * 0.155;
+    const deck = new THREE.Mesh(
+      roundedPlane(W * 0.82, keys.depth + W * 0.02, 0.03),
+      new THREE.MeshStandardMaterial({ color: f.dark, roughness: 0.85, metalness: 0 }),
     );
-    kb.rotation.x = -Math.PI / 2;
-    kb.position.set(0, T + 0.001, -D * 0.17);
-    this.add(kb);
+    deck.rotation.x = -Math.PI / 2;
+    deck.position.set(0, T + 0.0006, deckZ);
+    this.add(deck);
+    const caps = new THREE.Mesh(keys.geometry, new THREE.MeshStandardMaterial({ color: '#111215', roughness: 0.48, metalness: 0 }));
+    caps.position.set(0, T + 0.0052, deckZ);
+    this.add(caps);
 
+    // Trackpad: a satin glass slab with a fine groove around it.
+    const pz = D * 0.265;
+    const groove = new THREE.Mesh(roundedPlane(W * 0.4 + 0.01, D * 0.3 + 0.01, 0.055), new THREE.MeshStandardMaterial({ color: f.dark, roughness: 0.6 }));
+    groove.rotation.x = -Math.PI / 2;
+    groove.position.set(0, T + 0.0005, pz);
     const pad = new THREE.Mesh(
-      roundedPlane(W * 0.38, D * 0.3, 0.05),
-      new THREE.MeshPhysicalMaterial({ color: f.body, metalness: 0.6, roughness: 0.18, clearcoat: 1 }),
+      roundedPlane(W * 0.4, D * 0.3, 0.05),
+      new THREE.MeshPhysicalMaterial({ color: f.body, metalness: 1, roughness: 0.55 }),
     );
     pad.rotation.x = -Math.PI / 2;
-    pad.position.set(0, T + 0.0012, D * 0.27);
-    this.add(pad);
+    pad.position.set(0, T + 0.001, pz);
+    this.add(groove, pad);
 
-    // Lid pivots on the back edge of the base.
-    this.lid.position.set(0, T, -D / 2 + 0.02);
+    // Hinge barrel along the back edge, in a darker anodised finish.
+    const hinge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.036, 0.036, W * 0.8, 32).rotateZ(Math.PI / 2),
+      new THREE.MeshPhysicalMaterial({ color: f.dark, metalness: 1, roughness: 0.35 }),
+    );
+    hinge.position.set(0, T * 0.62, -D / 2 + 0.04);
+    this.add(hinge);
+
+    // Lid pivots on the hinge, a little above the deck so it closes over the keys.
+    this.lid.position.set(0, T + 0.007, -D / 2 + 0.03);
     this.add(this.lid);
-    const LH = 2.0;
+    const sw = W - 0.11;
+    const sh = sw / this.screenAspect;
+    const chin = 0.075;
+    const LH = sh + chin + 0.055;
     const LT = 0.035;
-    // Corners concentric with the bezel's, so no aluminium shows past its rounded corners.
     const shell = new THREE.Mesh(extruded(W, LH, 0.11, LT - 0.02, 0.01, true), body);
     shell.position.set(0, LH / 2, -LT / 2);
     this.lid.add(shell);
 
-    const bezel = new THREE.Mesh(roundedPlane(W - 0.02, LH - 0.02, 0.1), glassBlack());
+    // Black glass to within a hair of the edge, so only a fine aluminium rim shows.
+    const bezel = new THREE.Mesh(roundedPlane(W - 0.008, LH - 0.008, 0.105), glassBlack());
     bezel.position.set(0, LH / 2, 0.001);
     this.lid.add(bezel);
 
-    const sw = W - 0.16;
-    const sh = sw / this.screenAspect;
-    this.screen = new THREE.Mesh(roundedPlane(sw, sh, 0.05), screenMaterial());
-    this.screen.position.set(0, LH / 2 + (LH - sh) / 2 - 0.09, 0.002);
+    this.screen = new THREE.Mesh(roundedPlane(sw, sh, 0.035), screenMaterial());
+    this.screen.position.set(0, chin + sh / 2, 0.002);
     this.lid.add(this.screen);
 
-    // Camera dot
-    const cam = new THREE.Mesh(new THREE.CircleGeometry(0.012, 20), new THREE.MeshBasicMaterial({ color: '#1d2430' }));
-    cam.position.set(0, LH - 0.045, 0.003);
+    const cam = new THREE.Mesh(new THREE.CircleGeometry(0.011, 20), new THREE.MeshBasicMaterial({ color: '#1d2430' }));
+    cam.position.set(0, LH - 0.0275, 0.003);
     this.lid.add(cam);
 
     this.castAll();
@@ -343,11 +420,12 @@ class Slate extends Device {
     const H = phone ? 1.62 : 1.5;
     const R = phone ? 0.13 : 0.11;
     const DEPTH = phone ? 0.075 : 0.055;
-    const bezel = phone ? 0.032 : 0.07;
+    const bezel = phone ? 0.028 : 0.07;
     this.size = phone ? 0.9 : 1.3;
     this.half = phone ? [0.42, 0.84] : [1.04, 0.8];
 
-    const frame = new THREE.Mesh(extruded(W, H, R, DEPTH * 0.6, DEPTH * 0.2), metal(f.body, 0.22));
+    // Rougher than the laptop: a broad sheen keeps the edge reading as metal from the front.
+    const frame = new THREE.Mesh(extruded(W, H, R, DEPTH * 0.6, DEPTH * 0.2), metal(f.body, 0.38));
     this.add(frame);
 
     const glass = new THREE.Mesh(roundedPlane(W - 0.006, H - 0.006, R - 0.004, 16), glassBlack());
@@ -366,14 +444,14 @@ class Slate extends Device {
       pill.position.set(0, H / 2 - bezel - 0.06, DEPTH / 2 + 0.0015);
       this.add(pill);
       // side buttons
-      const btnMat = metal(f.body, 0.25);
-      const b1 = new THREE.Mesh(new RoundedBoxGeometry(0.014, 0.22, 0.03, 2, 0.006), btnMat);
-      b1.position.set(W / 2 + 0.004, 0.25, 0);
+      // Buttons sit almost flush with the frame: only their rounded sides show.
+      const btnMat = metal(f.body, 0.3);
+      const b1 = new THREE.Mesh(new RoundedBoxGeometry(0.012, 0.2, 0.022, 3, 0.005), btnMat);
+      b1.position.set(W / 2 + 0.001, 0.25, 0);
       const b2 = b1.clone();
-      b2.position.set(-W / 2 - 0.004, 0.32, 0);
+      b2.position.set(-W / 2 - 0.001, 0.33, 0);
       const b3 = b1.clone();
-      b3.scale.y = 0.6;
-      b3.position.set(-W / 2 - 0.004, 0.1, 0);
+      b3.position.set(-W / 2 - 0.001, 0.1, 0);
       this.add(b1, b2, b3);
       // rear camera plateau
       const back = new THREE.Group();

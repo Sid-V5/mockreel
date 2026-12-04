@@ -10,9 +10,9 @@ browser or from the command line, and your files never leave your device.
 
 ## What you get
 
-- **Four devices, modeled in code.** A laptop, a phone, a tablet and a browser window, with four finishes. Nothing to download or license.
-- **Seven camera moves.** Keynote, hero, turntable, flip, dive, float and duo.
-- **Studio light.** Soft contact shadows, reflections and ten backdrops, one of them transparent.
+- **Four devices, modeled in code.** A laptop with real key caps and a hinge, a phone, a tablet and a browser window, in four finishes. Nothing to download or license.
+- **Eight camera moves.** Keynote, reveal, hero, turntable, flip, dive, float and duo, with light that drifts across the metal and a glint that crosses the screen.
+- **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent.
 - **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, GIF, or a PNG still.
 - **Frame-exact export.** Each frame is rendered at its exact time, so a slow machine takes longer but never drops a frame.
 - **Private.** No account, no upload, no watermark. The studio is a static page, and the command-line tool runs the same page on your machine.
@@ -33,7 +33,7 @@ browser or from the command line, and your files never leave your device.
 | Step one frame | <kbd>←</kbd> <kbd>→</kbd> |
 | Step one second | <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> |
 | Jump to the start or end | <kbd>Home</kbd> <kbd>End</kbd> |
-| Pick a shot | <kbd>1</kbd> to <kbd>7</kbd> |
+| Pick a shot | <kbd>1</kbd> to <kbd>8</kbd> |
 | Choose a file | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Export | <kbd>Ctrl</kbd> <kbd>E</kbd> |
 | Show all shortcuts | <kbd>?</kbd> |
@@ -63,7 +63,7 @@ alongside on most platforms, is only used for GIF and MOV output.
 
 | Option | Values | Default |
 | --- | --- | --- |
-| `-p`, `--preset` | `keynote` `hero` `turntable` `flip` `dive` `float` `duo` | `keynote` |
+| `-p`, `--preset` | `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` | `keynote` |
 | `-d`, `--device` | `laptop` `phone` `tablet` `browser` | `laptop` |
 | `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent` | `graphite` |
 | `-f`, `--finish` | `silver` `graphite` `midnight` `sand` | `silver` |
@@ -98,6 +98,7 @@ it for one project instead, pass the folder: `npx mockreel skill .claude/skills`
 | Shot | What happens | Length |
 | --- | --- | --- |
 | `keynote` | The laptop settles onto the backdrop, the lid opens and the camera pushes in. | 6 s |
+| `reveal` | The screen glows in the dark, the studio lights come up as the camera rises, then a glint crosses the glass. | 6 s |
 | `hero` | A three-quarter product shot with a slow parallax orbit. | 6 s |
 | `turntable` | One full turn on the spot, easing in and out. | 6 s |
 | `flip` | Starts facing away, flips around, then pushes in. | 5 s |

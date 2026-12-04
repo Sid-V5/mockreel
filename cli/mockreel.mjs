@@ -25,6 +25,7 @@ const REPO = String(PKG.repository?.url ?? PKG.homepage ?? 'https://github.com/s
 
 const PRESETS = {
   keynote: { duration: 6, blurb: 'Settles onto the paper, the lid opens, the camera pushes in.' },
+  reveal: { duration: 6, blurb: 'Lights come up on the device as the camera rises, then a glint crosses the screen.' },
   hero: { duration: 6, blurb: 'A three-quarter product shot with a slow parallax orbit.' },
   turntable: { duration: 6, blurb: 'One full turn on the spot, easing in and out.' },
   flip: { duration: 5, blurb: 'Starts facing away, flips around, then pushes in.' },

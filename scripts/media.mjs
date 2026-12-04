@@ -32,8 +32,9 @@ try {
   render(['demo', '-p', 'keynote', ...title, '-o', sample]);
   console.log(`out/mockreel-sample.mp4  ${size(sample)}`);
 
-  // The README montage: four shots with hard cuts, as animated WebP (a GIF is 5x larger).
+  // The README montage: five shots with hard cuts, as animated WebP (a GIF is 5x larger).
   const shots = [
+    ['-p', 'reveal', '-b', 'black', '--duration', '4'],
     ['-p', 'keynote', ...title, '--duration', '4'],
     ['-p', 'duo', '-b', 'cobalt', '--duration', '3'],
     ['-p', 'flip', '-d', 'phone', '-b', 'sand', '-f', 'midnight', '--duration', '3'],

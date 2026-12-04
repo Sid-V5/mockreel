@@ -6,7 +6,7 @@
  */
 
 :root {
-  --surround: #1d1d1d;
+  --surround: #171717;
   --panel: #252525;
   --raised: #2f2f2f;
   --raised-2: #393939;
@@ -271,7 +271,12 @@ button {
 }
 .frame {
   position: relative;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  /* A hairline and a soft drop: the preview sits on the well like a monitor. */
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 24px 48px -24px rgba(0, 0, 0, 0.7);
   background: var(--surround);
 }
 .frame.checker {
