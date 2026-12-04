@@ -1,0 +1,9 @@
+node_modules
+dist
+*.log
+.mockreel-tmp
+out
+*.mp4
+*.webm
+# Launch drafts stay local
+LAUNCH.md

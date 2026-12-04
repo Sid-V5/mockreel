@@ -1,0 +1,178 @@
+# Mockreel
+
+Turn a screen recording into a 3D launch video. Put your app on a laptop, phone, tablet
+or browser window, pick a camera move and export up to 4K at 120&nbsp;fps. It runs in your
+browser or from the command line, and your files never leave your device.
+
+[Open the studio](https://sid-v5.github.io/mockreel/), or run `npx mockreel demo`.
+
+<img src="docs/hero.webp" width="880" alt="Four shots made with Mockreel: a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone turning on sand, and a browser window floating on gray">
+
+## What you get
+
+- **Four devices, modeled in code.** A laptop, a phone, a tablet and a browser window, with four finishes. Nothing to download or license.
+- **Seven camera moves.** Keynote, hero, turntable, flip, dive, float and duo.
+- **Studio light.** Soft contact shadows, reflections and ten backdrops, one of them transparent.
+- **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, GIF, or a PNG still.
+- **Frame-exact export.** Each frame is rendered at its exact time, so a slow machine takes longer but never drops a frame.
+- **Private.** No account, no upload, no watermark. The studio is a static page, and the command-line tool runs the same page on your machine.
+- **Agent ready.** One command installs a skill that lets Claude Code make a launch video of the app you're building.
+
+![The Mockreel studio: the stage with a laptop under the title Introducing Weekday, the shot list, the timeline and the inspector](docs/studio.png)
+
+## Make a video in the browser
+
+1. Open the [studio](https://sid-v5.github.io/mockreel/).
+2. Drop a screen recording or a screenshot on the stage, or press <kbd>Ctrl</kbd> <kbd>O</kbd> (<kbd>⌘</kbd> <kbd>O</kbd> on a Mac).
+3. Pick a device, a shot and a backdrop. Add a title if you want one.
+4. Press Export, or <kbd>Ctrl</kbd> <kbd>E</kbd>.
+
+| Action | Keys |
+| --- | --- |
+| Play or pause | <kbd>Space</kbd> |
+| Step one frame | <kbd>←</kbd> <kbd>→</kbd> |
+| Step one second | <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> |
+| Jump to the start or end | <kbd>Home</kbd> <kbd>End</kbd> |
+| Pick a shot | <kbd>1</kbd> to <kbd>7</kbd> |
+| Choose a file | <kbd>Ctrl</kbd> <kbd>O</kbd> |
+| Export | <kbd>Ctrl</kbd> <kbd>E</kbd> |
+| Show all shortcuts | <kbd>?</kbd> |
+| Show performance stats | <kbd>&#96;</kbd> |
+
+The preview needs WebGL 2. Export uses the browser's own video encoder (WebCodecs).
+It's tested in Chrome and Edge; Safari and Firefox support the same APIs. If your
+browser can't encode the format you picked, the studio tells you before you start.
+
+## Make a video from the command line
+
+```bash
+npx mockreel demo
+npx mockreel recording.mov -p duo -b cobalt -t "Introducing Northwind" -o launch.mp4
+npx mockreel https://yourapp.com -d browser -p float -b white
+npx mockreel screenshot.png -d phone -p flip -a 9:16 -o reel.mp4
+npx mockreel clip.mp4 -b transparent -o overlay.webm
+```
+
+Give it a URL instead of a file and it records the page for you, scrolling it smoothly
+while the camera moves.
+
+You need Node 20.19 or newer and Chrome or Edge (or run `npx playwright install chromium`).
+The tool runs the studio in a headless browser, which decodes your input, renders on the
+GPU and encodes with the hardware video encoder when there is one. ffmpeg, installed
+alongside on most platforms, is only used for GIF and MOV output.
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `-p`, `--preset` | `keynote` `hero` `turntable` `flip` `dive` `float` `duo` | `keynote` |
+| `-d`, `--device` | `laptop` `phone` `tablet` `browser` | `laptop` |
+| `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent` | `graphite` |
+| `-f`, `--finish` | `silver` `graphite` `midnight` `sand` | `silver` |
+| `-t`, `--title` | Headline above the device | none |
+| `-s`, `--subtitle` | Smaller line under the title | none |
+| `--address` | Address bar text for the browser device | the URL's host |
+| `-a`, `--aspect` | `16:9` `9:16` `1:1` `4:5` | `16:9` |
+| `-q`, `--quality` | `720p` `1080p` `1440p` `4k` | `1080p` |
+| `--size` | An exact size such as `1920x1080`, instead of aspect and quality | |
+| `--fps` | 1 to 120 | 60 |
+| `--duration` | Length in seconds | the shot's length |
+| `-o`, `--out` | `.mp4`, `.webm` (keeps transparency), `.mov` (ProRes 4444), `.gif`, or `.png` for one frame | `mockreel-<shot>.mp4` |
+| `--at` | The moment to save, for `.png` | half a second before the end |
+| `--viewport` | Window size when recording a URL | `1440x900`, phone `390x844` |
+| `--no-scroll` | Record a URL without scrolling | |
+| `--browser` | Path to Chrome, Edge or Chromium | found automatically |
+| `--ffmpeg` | Encode with ffmpeg instead of the browser | |
+
+## Make a video with an agent
+
+```bash
+npx mockreel skill
+```
+
+This installs a skill in `~/.claude/skills/mockreel`. Then ask Claude Code for "a launch
+video of this app". The skill tells it how to record your running app, which shot suits
+what you're launching, and to check stills of the render before handing it over. To install
+it for one project instead, pass the folder: `npx mockreel skill .claude/skills`.
+
+## Shots
+
+| Shot | What happens | Length |
+| --- | --- | --- |
+| `keynote` | The laptop settles onto the backdrop, the lid opens and the camera pushes in. | 6 s |
+| `hero` | A three-quarter product shot with a slow parallax orbit. | 6 s |
+| `turntable` | One full turn on the spot, easing in and out. | 6 s |
+| `flip` | Starts facing away, flips around, then pushes in. | 5 s |
+| `dive` | Flies into the screen until it fills the frame, ready to cut to your footage. | 5 s |
+| `float` | A weightless tilt with a slow drift, made for landing pages. | 6 s |
+| `duo` | Your main device with a phone sliding in front of it. | 6 s |
+
+## Performance
+
+The preview was tuned on an ordinary laptop with an Intel UHD integrated GPU.
+
+- The stage appears about 0.6&nbsp;s after the page starts loading from a local server.
+  The first load is about 175&nbsp;KB of compressed JavaScript; the video encoder loads
+  later, while the page is idle.
+- At 1.25x pixel density, playback runs at 100 to 130&nbsp;fps, with 95% of frames under
+  12.3&nbsp;ms, including while you switch devices, shots and backdrops.
+- On a 2x display, the studio times a few frames before the stage appears and starts at a
+  density the GPU can hold, so playback never has to step down mid-shot. 95% of frames then
+  take under 18.2&nbsp;ms, and none after the fade-in takes longer than 37&nbsp;ms.
+- Export speed doesn't depend on the preview. A 6-second clip at 1080p and 60&nbsp;fps renders
+  in about 12 seconds, and at 4K and 30&nbsp;fps in about 16, browser startup included.
+
+How it gets there, and a script to measure it on your machine: [docs/performance.md](docs/performance.md).
+
+## Questions
+
+**Why TypeScript and WebGL, not Rust or a native app?**
+The heavy work is rendering on the GPU and encoding video in hardware. A browser does both on
+the same GPU and the same hardware encoder a native app would use, so a Rust core would only
+speed up the code in between, which is not where the time goes. A browser also means a link
+instead of an installer, and the command-line tool reuses the exact same renderer.
+
+**Is anything uploaded?**
+No. The studio is a static page with no backend and no analytics. Your files are read by your
+browser, rendered on your GPU and encoded on your machine.
+
+**Can I use the videos commercially?**
+Yes. The code is MIT licensed, and the videos you make are yours, with no watermark. Weekday,
+the app in the samples, is made up.
+
+**How do I get a transparent video?**
+Pick the transparent backdrop and export WebM, or run `npx mockreel clip.mp4 -b transparent -o clip.webm`.
+For Final Cut Pro, Premiere Pro or DaVinci Resolve, `-o clip.mov` writes ProRes 4444 with alpha.
+
+**What should I record?**
+Any screen recording works: the screenshot toolbar on a Mac (<kbd>Shift</kbd> <kbd>⌘</kbd> <kbd>5</kbd>),
+the Snipping Tool on Windows, or OBS. Or skip recording and give the command-line tool your
+app's URL.
+
+## Development
+
+```bash
+npm install
+npm run dev        # the studio at http://localhost:5173
+npm run typecheck
+npm run build      # the static site in dist/, which the command-line tool uses
+npm run media      # regenerates docs/hero.webp and public/og.png
+```
+
+| Path | Contents |
+| --- | --- |
+| `src/engine` | The renderer: devices, shots, backdrops, light and export |
+| `src/studio.ts` | The studio interface |
+| `src/headless.ts` | The page the command-line tool drives |
+| `cli/mockreel.mjs` | The command-line tool |
+| `skills/mockreel` | The agent skill |
+
+## Contributing
+
+Shots are the easiest place to start. Each is a function in
+[`src/engine/presets.ts`](src/engine/presets.ts) that places the devices and the camera for
+a moment in time. If there's a camera move you want, open an issue with a reference video.
+Before a pull request, run `npm run typecheck` and `npm run build`.
+
+## License
+
+MIT. Built with [three.js](https://threejs.org), [Mediabunny](https://mediabunny.dev) and the
+[Archivo](https://fonts.google.com/specimen/Archivo) typeface.

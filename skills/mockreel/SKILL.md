@@ -1,0 +1,81 @@
+---
+name: mockreel
+description: Render a 3D launch video of an app (a laptop, phone, tablet or browser window with a camera move, studio lighting and an optional title) from a URL, a screen recording, a screenshot or the built-in demo, using the Mockreel CLI. Use when the user asks for a launch video, promo clip, product teaser, a video for X, Product Hunt or an app store, a 3D device mockup, or "a video of my app".
+---
+
+# Mockreel
+
+Mockreel puts a screen on a 3D device and renders a frame-exact video. It runs the
+Mockreel studio in headless Chrome or Edge, renders every frame on the GPU and
+encodes in the browser. No account, no API key, and nothing is uploaded.
+
+## Requirements
+
+- Node 20.19 or newer
+- Google Chrome or Microsoft Edge (or Chromium: `npx playwright install chromium`)
+- ffmpeg, only for `.gif` and `.mov` output (installed with Mockreel on most platforms)
+
+## Workflow
+
+1. **Get the screen content.** In order of preference:
+   - The user's running app. Start its dev server and pass the URL. Mockreel loads the
+     page in a headless browser and records a smooth scroll. `--no-scroll` holds still;
+     `--viewport 1280x800` changes the window (phones use 390x844).
+   - A recording (`.mp4`, `.mov`, `.webm`) or a screenshot (`.png`, `.jpg`, `.webp`).
+   - Nothing yet: `demo` shows a sample app, which is useful for previewing a shot.
+
+2. **Render.**
+
+   ```bash
+   npx mockreel http://localhost:3000 -p keynote \
+     -t "Introducing Acme" -s "Plan the week in one view" -o launch.mp4
+   ```
+
+3. **Check the result before reporting success.** Render stills with the same flags
+   and look at them:
+
+   ```bash
+   npx mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-1.png --at 2
+   npx mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-2.png
+   ```
+
+   `--at` picks the moment in seconds; without it the still is half a second before
+   the end. Confirm the screen shows the app (not a blank page, an error or a login
+   wall), the title is readable and nothing important is cut off. Fix and re-render
+   if not.
+
+## Choosing options
+
+| Goal | Flags |
+| --- | --- |
+| Classic launch video | `-p keynote -d laptop` |
+| Product shot for a landing page | `-p hero -b white` |
+| Web app | `-d browser -p float -b fog` (the address bar shows the page's host; change it with `--address`) |
+| Mobile app | `-d phone -p flip -a 9:16` |
+| Desktop and mobile together | `-p duo -b cobalt` |
+| Cut into the raw footage | `-p dive` (ends with the screen filling the frame) |
+| A full turn for a teaser | `-p turntable` |
+| X or LinkedIn feed | `-a 16:9`, `-a 1:1` or `-a 4:5` |
+| Reels, TikTok or Shorts | `-a 9:16` |
+| Overlay for a video editor | `-b transparent -o clip.webm` (alpha) or `-o clip.mov` (ProRes 4444) |
+| README or docs | `-o demo.gif --size 960x540 --fps 20` |
+| Social image or thumbnail | `-o og.png --size 1200x630 --at 4` |
+
+- Shots: `keynote` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
+- Devices: `laptop` `phone` `tablet` `browser`
+- Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`
+- Finishes: `silver` (default) `graphite` `midnight` `sand`
+- Aspect: `16:9` (default) `9:16` `1:1` `4:5`. Quality: `720p` `1080p` (default) `1440p` `4k`, or `--size WxH`
+- `--fps` up to 120 (default 60). `--duration` in seconds (each shot has its own default)
+
+All flags: `npx mockreel --help`.
+
+## Tips
+
+- Keep titles to two to five words and put the detail in the subtitle. Use the user's
+  own words or the app's tagline; never invent product claims.
+- For a file input with the browser device, set `--address` to the product's domain.
+- If the page needs a login, ask for a recording or a screenshot of the logged-in state.
+- For quick drafts use `-q 720p --fps 30`.
+- With a file or the demo as input, the same flags always give the same frames, so
+  stills are a reliable preview of the video.
