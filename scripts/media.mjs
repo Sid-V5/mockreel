@@ -37,7 +37,7 @@ try {
     ['-p', 'reveal', '-b', 'black', '--duration', '4'],
     ['-p', 'keynote', ...title, '--duration', '4'],
     ['-p', 'duo', '-b', 'cobalt', '--duration', '3'],
-    ['-p', 'flip', '-d', 'phone', '-b', 'sand', '-f', 'midnight', '--duration', '3'],
+    ['-p', 'flip', '-d', 'phone', '-b', 'sand', '-f', 'midnight', '-t', 'Weekday on the go', '-s', 'Your week in your pocket', '--duration', '3'],
     ['-p', 'float', '-d', 'browser', '-b', 'fog', '--duration', '3'],
   ];
   const clips = shots.map((args, i) => {

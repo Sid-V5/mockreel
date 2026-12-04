@@ -6,13 +6,14 @@ browser or from the command line, and your files never leave your device.
 
 [Open the studio](https://sid-v5.github.io/mockreel/), or run `npx mockreel demo`.
 
-<img src="docs/hero.webp" width="880" alt="Four shots made with Mockreel: a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone turning on sand, and a browser window floating on gray">
+<img src="docs/hero.webp" width="880" alt="Five shots made with Mockreel: a laptop lit up in the dark, a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone beside its title on sand, and a browser window floating on gray">
 
 ## What you get
 
 - **Four devices, modeled in code.** A laptop with real key caps and a hinge, a phone, a tablet and a browser window, in four finishes. Nothing to download or license.
 - **Eight camera moves.** Keynote, reveal, hero, turntable, flip, dive, float and duo, with light that drifts across the metal and a glint that crosses the screen.
-- **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent.
+- **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent, or any color you pick.
+- **Made to fit.** Titles wrap and shrink to fit the frame, and sit beside a phone in a landscape video instead of above it. A phone starts in 9:16. Zoom the camera in or out of any shot.
 - **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, GIF, or a PNG still.
 - **Frame-exact export.** Each frame is rendered at its exact time, so a slow machine takes longer but never drops a frame.
 - **Private.** No account, no upload, no watermark. The studio is a static page, and the command-line tool runs the same page on your machine.
@@ -49,7 +50,8 @@ browser can't encode the format you picked, the studio tells you before you star
 npx mockreel demo
 npx mockreel recording.mov -p duo -b cobalt -t "Introducing Northwind" -o launch.mp4
 npx mockreel https://yourapp.com -d browser -p float -b white
-npx mockreel screenshot.png -d phone -p flip -a 9:16 -o reel.mp4
+npx mockreel screenshot.png -d phone -p flip -o reel.mp4
+npx mockreel screenshot.png -d phone -a 16:9 -t "Weekday on the go" -b "#1d3b2a"
 npx mockreel clip.mp4 -b transparent -o overlay.webm
 ```
 
@@ -65,12 +67,14 @@ alongside on most platforms, is only used for GIF and MOV output.
 | --- | --- | --- |
 | `-p`, `--preset` | `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` | `keynote` |
 | `-d`, `--device` | `laptop` `phone` `tablet` `browser` | `laptop` |
-| `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent` | `graphite` |
+| `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`, or a color such as `"#1d3b2a"` | `graphite` |
 | `-f`, `--finish` | `silver` `graphite` `midnight` `sand` | `silver` |
 | `-t`, `--title` | Headline above the device | none |
 | `-s`, `--subtitle` | Smaller line under the title | none |
+| `--layout` | Where the title goes: `auto` `above` `beside` | `auto`: beside a phone in a landscape frame, otherwise above |
+| `--zoom` | Camera framing, from `0.8` (wider) to `1.25` (closer) | `1` |
 | `--address` | Address bar text for the browser device | the URL's host |
-| `-a`, `--aspect` | `16:9` `9:16` `1:1` `4:5` | `16:9` |
+| `-a`, `--aspect` | `16:9` `9:16` `1:1` `4:5` | `16:9`, or `9:16` for a phone |
 | `-q`, `--quality` | `720p` `1080p` `1440p` `4k` | `1080p` |
 | `--size` | An exact size such as `1920x1080`, instead of aspect and quality | |
 | `--fps` | 1 to 120 | 60 |

@@ -12,12 +12,12 @@
  *  - Shot thumbnails come from a second, low-cost Stage during idle time.
  */
 import { REPO_URL } from './config';
-import { BACKDROPS, getBackdrop } from './engine/backdrops';
+import { BACKDROPS, getBackdrop, isCustomColor } from './engine/backdrops';
 import { FINISH_LIST, type DeviceKind, type Finish } from './engine/devices';
 import { canExportInBrowser, exportPng, exportVideo, supportsVideo } from './engine/exporter';
 import { ImageSource, VideoSource, type ScreenSource } from './engine/media';
 import { PRESETS, getPreset } from './engine/presets';
-import { DEFAULT_CONFIG, Stage, type StageConfig } from './engine/stage';
+import { DEFAULT_CONFIG, MAX_ZOOM, MIN_ZOOM, Stage, TITLE_LAYOUTS, type StageConfig, type TitleLayout } from './engine/stage';
 
 type Aspect = '16:9' | '9:16' | '1:1' | '4:5';
 type Res = 720 | 1080 | 1440 | 2160;
@@ -45,6 +45,11 @@ const DEVICES: { id: DeviceKind; name: string }[] = [
   { id: 'browser', name: 'Browser' },
 ];
 const DEFAULTS: State = { ...DEFAULT_CONFIG, aspect: '16:9', res: 1080, fps: 60 };
+/** Until you pick an aspect ratio, each device starts in the one it suits. */
+const aspectFor = (device: DeviceKind): Aspect => (device === 'phone' ? '9:16' : '16:9');
+const LAYOUT_NAMES: Record<TitleLayout, string> = { auto: 'Auto', above: 'Above', beside: 'Beside' };
+/** The custom backdrop swatch's colour before you pick one. */
+const CUSTOM_START = '#5e6b78';
 const MIN_LEN = 2;
 const MAX_LEN = 15;
 /** The caption line under the frame plus the gap above it. */
@@ -125,6 +130,8 @@ const stageConfig = (s: State): StageConfig => ({
   subtitle: s.subtitle,
   url: s.url,
   duration: s.duration,
+  layout: s.layout,
+  zoom: s.zoom,
 });
 
 function imageSize(img: CanvasImageSource): [number, number] {
@@ -191,7 +198,7 @@ function readHash(): Partial<State> {
   const finish = q.get('finish');
   if (FINISH_LIST.some((f) => f.id === finish)) s.finish = finish as Finish;
   const bg = q.get('bg');
-  if (BACKDROPS.some((b) => b.id === bg)) s.background = bg!;
+  if (bg && (BACKDROPS.some((b) => b.id === bg) || isCustomColor(bg))) s.background = bg.toLowerCase();
   const title = q.get('title');
   if (title !== null) s.title = title.slice(0, 80);
   const sub = q.get('sub');
@@ -200,6 +207,10 @@ function readHash(): Partial<State> {
   if (url !== null) s.url = url.slice(0, 60);
   const len = Number(q.get('len'));
   if (len >= MIN_LEN && len <= MAX_LEN) s.duration = Math.round(len * 2) / 2;
+  const layout = q.get('layout');
+  if (TITLE_LAYOUTS.includes(layout as TitleLayout)) s.layout = layout as TitleLayout;
+  const zoom = Number(q.get('zoom'));
+  if (zoom >= MIN_ZOOM && zoom <= MAX_ZOOM) s.zoom = Math.round(zoom * 100) / 100;
   const ar = q.get('ar');
   if (ASPECT_IDS.includes(ar as Aspect)) s.aspect = ar as Aspect;
   const res = Number(q.get('res'));
@@ -512,18 +523,28 @@ function template() {
       <div class="swatches" role="radiogroup" aria-label="Finish" data-ref="finish">
         ${FINISH_LIST.map((f) => radio(f.id, '', `class="swatch" aria-label="${f.name}" data-tip="${f.name}" style="background:${f.color}"`)).join('')}
       </div>
+      <div class="label spaced"><span>Zoom</span><button class="value reset" type="button" data-ref="zoomValue" data-tip="Reset zoom"></button></div>
+      <input type="range" data-ref="zoom" min="${MIN_ZOOM}" max="${MAX_ZOOM}" step="0.01" aria-label="Zoom">
     </section>
     <section class="group" aria-labelledby="g-bg">
       <h2 id="g-bg">Backdrop <span class="value" data-ref="bgName"></span></h2>
       <div class="swatches" role="radiogroup" aria-label="Backdrop" data-ref="bg">
         ${BACKDROPS.map((b) => radio(b.id, '', `class="swatch paper${b.color ? '' : ' clear'}" aria-label="${b.name}" data-tip="${b.name}"${b.color ? ` style="background:${b.color}"` : ''}`)).join('')}
+        ${radio(CUSTOM_START, '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 4.5v7M4.5 8h7"/></svg>', 'class="swatch paper custom" aria-label="Custom color" data-tip="Custom color" data-ref="customBg"')}
+        <input type="color" class="color-input" data-ref="bgColor" value="${CUSTOM_START}" tabindex="-1" aria-hidden="true">
       </div>
     </section>
     <section class="group" aria-labelledby="g-text">
       <h2 id="g-text">Text</h2>
       <div class="field"><label for="f-title">Title</label><input class="input" id="f-title" data-ref="title" type="text" maxlength="80" placeholder="Add a headline" autocomplete="off"></div>
       <div class="field"><label for="f-sub">Subtitle</label><input class="input" id="f-sub" data-ref="subtitle" type="text" maxlength="120" placeholder="Add a supporting line" autocomplete="off"></div>
-      <div class="field" data-ref="urlField"><label for="f-url">Address bar</label><input class="input" id="f-url" data-ref="url" type="text" inputmode="url" maxlength="60" placeholder="yourapp.com" autocomplete="off" spellcheck="false"></div>
+      <div class="label spaced">Title position</div>
+      <div class="seg" role="radiogroup" aria-label="Title position" data-ref="layout" style="--n:${TITLE_LAYOUTS.length}">
+        <span class="seg-ind" aria-hidden="true"></span>
+        ${TITLE_LAYOUTS.map((l) => radio(l, `<span>${LAYOUT_NAMES[l]}</span>`)).join('')}
+      </div>
+      <p class="hint" data-ref="layoutHint"></p>
+      <div class="field spaced" data-ref="urlField"><label for="f-url">Address bar</label><input class="input" id="f-url" data-ref="url" type="text" inputmode="url" maxlength="60" placeholder="yourapp.com" autocomplete="off" spellcheck="false"></div>
     </section>
     <section class="group" aria-labelledby="g-format">
       <h2 id="g-format">Format</h2>
@@ -590,6 +611,12 @@ function refs(root: HTMLElement) {
     finishName: get('finishName'),
     bg: get('bg'),
     bgName: get('bgName'),
+    customBg: get('customBg'),
+    bgColor: get<HTMLInputElement>('bgColor'),
+    zoom: get<HTMLInputElement>('zoom'),
+    zoomValue: get<HTMLButtonElement>('zoomValue'),
+    layout: get('layout'),
+    layoutHint: get('layoutHint'),
     title: get<HTMLInputElement>('title'),
     subtitle: get<HTMLInputElement>('subtitle'),
     url: get<HTMLInputElement>('url'),
@@ -614,6 +641,8 @@ export async function mountStudio(root: HTMLElement) {
   const state: State = { ...DEFAULTS, ...readHash() };
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lengthTouched = state.duration !== getPreset(state.preset).duration;
+  let aspectTouched = new URLSearchParams(location.hash.slice(1)).has('ar');
+  if (!aspectTouched) state.aspect = aspectFor(state.device);
 
   // Text fields get their value once; while typing, the DOM leads and state follows.
   $.title.value = state.title;
@@ -826,6 +855,16 @@ export async function mountStudio(root: HTMLElement) {
     if (visible) requestRender();
   }).observe($.frame);
 
+  // The shot strip fits most widths; when it can't, fade the side that has more shots.
+  const shotEdges = () => {
+    const el = $.shots;
+    const more = el.scrollWidth - el.clientWidth;
+    el.classList.toggle('more-left', more > 1 && el.scrollLeft > 1);
+    el.classList.toggle('more-right', more > 1 && el.scrollLeft < more - 1);
+  };
+  $.shots.addEventListener('scroll', shotEdges, { passive: true });
+  new ResizeObserver(shotEdges).observe($.shots);
+
   let scrubW = 0;
   new ResizeObserver(([entry]) => {
     scrubW = entry.contentRect.width;
@@ -861,9 +900,22 @@ export async function mountStudio(root: HTMLElement) {
     check($.device, state.device);
     check($.finish, state.finish);
     $.finishName.textContent = FINISH_LIST.find((f) => f.id === state.finish)?.name ?? '';
-    check($.bg, state.background);
     const backdrop = getBackdrop(state.background);
+    if (isCustomColor(state.background)) {
+      // The custom swatch carries the colour it stands for.
+      $.customBg.dataset.value = backdrop.id;
+      $.customBg.style.background = backdrop.id;
+      $.customBg.classList.add('picked');
+      if ($.bgColor.value !== backdrop.id) $.bgColor.value = backdrop.id;
+    }
+    check($.bg, state.background);
     $.bgName.textContent = backdrop.name;
+    $.zoom.value = String(state.zoom);
+    $.zoom.style.setProperty('--p', `${((state.zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100}%`);
+    $.zoomValue.textContent = `${Math.round(state.zoom * 100)}%`;
+    $.zoomValue.disabled = state.zoom === 1;
+    check($.layout, state.layout);
+    $.layoutHint.textContent = layoutHint();
     check($.aspect, state.aspect);
     $.res.value = String(state.res);
     $.fps.value = String(state.fps);
@@ -877,6 +929,19 @@ export async function mountStudio(root: HTMLElement) {
     $.caption.textContent = `${width} × ${height} at ${state.fps} fps${clear ? ', transparent WebM' : ''}`;
   }
 
+  /** What Auto and Beside do with the current frame and device, in a sentence. */
+  function layoutHint() {
+    const [a, b] = ASPECTS[state.aspect];
+    if (state.layout === 'above') return '';
+    if (state.preset === 'dive') return 'Dive in fills the frame with the screen, so the title stays above.';
+    if (a < b) return 'Portrait frames keep the title above the device.';
+    if (state.layout === 'beside') return '';
+    const tall = state.device === 'phone';
+    return tall && getPreset(state.preset).id !== 'duo'
+      ? 'Auto puts the title beside a phone in a landscape frame.'
+      : 'Auto puts the title above this device. Pick Beside to move it left.';
+  }
+
   function update(patch: Partial<State>) {
     const prev = { ...state };
     Object.assign(state, patch);
@@ -884,7 +949,7 @@ export async function mountStudio(root: HTMLElement) {
     stage.configure(stageConfig(state));
     if (changed('aspect')) layout();
     if (changed('duration') || changed('fps')) syncTimeline();
-    if (changed('device') || changed('finish') || changed('background') || (changed('url') && state.device === 'browser')) {
+    if (changed('device') || changed('finish') || changed('background') || changed('zoom') || (changed('url') && state.device === 'browser')) {
       scheduleThumbs();
     }
     if (changed('aspect') || changed('res') || changed('fps') || changed('background')) void checkFormat();
@@ -947,8 +1012,10 @@ export async function mountStudio(root: HTMLElement) {
     put('title', state.title, DEFAULTS.title);
     put('sub', state.subtitle, DEFAULTS.subtitle);
     put('url', state.url, DEFAULTS.url);
+    put('layout', state.layout, DEFAULTS.layout);
+    put('zoom', state.zoom, DEFAULTS.zoom);
     if (lengthTouched) put('len', state.duration, getPreset(state.preset).duration);
-    put('ar', state.aspect, DEFAULTS.aspect);
+    if (aspectTouched) put('ar', state.aspect, '');
     put('res', state.res, DEFAULTS.res);
     put('fps', state.fps, DEFAULTS.fps);
     const s = q.toString();
@@ -1000,16 +1067,7 @@ export async function mountStudio(root: HTMLElement) {
     thumbBusy = true;
     whenIdle(async () => {
       const p = PRESETS[i];
-      ts.configure({
-        preset: p.id,
-        device: state.device,
-        finish: state.finish,
-        background: state.background,
-        url: state.url,
-        title: '',
-        subtitle: '',
-        duration: p.duration,
-      });
+      ts.configure({ ...stageConfig(state), preset: p.id, title: '', subtitle: '', duration: p.duration });
       await ts.warm(); // a new cast compiles off the main thread instead of stalling playback
       await ts.renderExact(p.still * p.duration);
       const ctx = thumbCtx[i];
@@ -1203,10 +1261,32 @@ export async function mountStudio(root: HTMLElement) {
   // -------------------------------------------------------------- wiring
 
   onRadio($.shots, pickShot);
-  onRadio($.device, (v) => update({ device: v as DeviceKind }));
+  onRadio($.device, (v) => {
+    const device = v as DeviceKind;
+    if (aspectTouched || aspectFor(device) === state.aspect) return update({ device });
+    update({ device, aspect: aspectFor(device) });
+    toast(`Switched to ${state.aspect} for the ${device}. Pick another aspect ratio under Format to keep it.`);
+  });
   onRadio($.finish, (v) => update({ finish: v as Finish }));
   onRadio($.bg, (v) => update({ background: v }));
-  onRadio($.aspect, (v) => update({ aspect: v as Aspect }));
+  const openPicker = () => {
+    try {
+      $.bgColor.showPicker();
+    } catch {
+      $.bgColor.click();
+    }
+  };
+  $.customBg.addEventListener('click', openPicker); // Enter and Space click buttons too
+  // Live while dragging in the picker; the swatch and thumbnails follow.
+  $.bgColor.addEventListener('input', () => update({ background: $.bgColor.value.toLowerCase() }));
+  onRadio($.layout, (v) => update({ layout: v as TitleLayout }));
+  $.zoom.addEventListener('input', () => update({ zoom: Number($.zoom.value) }));
+  $.zoom.addEventListener('dblclick', () => update({ zoom: 1 }));
+  $.zoomValue.addEventListener('click', () => update({ zoom: 1 }));
+  onRadio($.aspect, (v) => {
+    aspectTouched = true;
+    update({ aspect: v as Aspect });
+  });
   $.res.addEventListener('change', () => update({ res: Number($.res.value) as Res }));
   $.fps.addEventListener('change', () => update({ fps: Number($.fps.value) as Rate }));
   $.len.addEventListener('input', () => {

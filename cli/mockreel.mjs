@@ -36,6 +36,8 @@ const PRESETS = {
 const DEVICES = ['laptop', 'phone', 'tablet', 'browser'];
 const BACKDROPS = ['graphite', 'black', 'white', 'fog', 'sand', 'butter', 'sage', 'cobalt', 'red', 'transparent'];
 const FINISHES = ['silver', 'graphite', 'midnight', 'sand'];
+const LAYOUTS = ['auto', 'above', 'beside'];
+const isHex = (v) => /^#?[0-9a-f]{6}$/i.test(v);
 const ASPECTS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 const QUALITIES = { '720p': 720, '1080p': 1080, '1440p': 1440, '4k': 2160 };
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
@@ -57,12 +59,14 @@ ${c.bold('Usage')}
 ${c.bold('Options')}
   -p, --preset <id>      ${list(Object.keys(PRESETS))} ${c.dim('(keynote)')}
   -d, --device <kind>    ${list(DEVICES)} ${c.dim('(laptop)')}
-  -b, --bg <id>          ${list(BACKDROPS)} ${c.dim('(graphite)')}
+  -b, --bg <id>          ${list(BACKDROPS)}, or a color like "#1d3b2a" ${c.dim('(graphite)')}
   -f, --finish <id>      ${list(FINISHES)} ${c.dim('(silver)')}
   -t, --title <text>     headline above the device
   -s, --subtitle <text>  smaller line under the title
+      --layout <where>   title position: ${list(LAYOUTS)} ${c.dim('(auto: beside a phone in a landscape frame)')}
+      --zoom <n>         camera framing, 0.8 (wider) to 1.25 (closer) ${c.dim('(1)')}
       --address <text>   address bar text for the browser device
-  -a, --aspect <ratio>   ${list(Object.keys(ASPECTS))} ${c.dim('(16:9)')}
+  -a, --aspect <ratio>   ${list(Object.keys(ASPECTS))} ${c.dim('(16:9, phone 9:16)')}
   -q, --quality <q>      ${list(Object.keys(QUALITIES))} ${c.dim('(1080p)')}
       --size <WxH>       exact output size, overrides aspect and quality
       --fps <n>          frames per second, up to 120 ${c.dim('(60)')}
@@ -101,7 +105,9 @@ try {
       title: { type: 'string', short: 't', default: '' },
       subtitle: { type: 'string', short: 's', default: '' },
       address: { type: 'string' },
-      aspect: { type: 'string', short: 'a', default: '16:9' },
+      aspect: { type: 'string', short: 'a' },
+      layout: { type: 'string', default: 'auto' },
+      zoom: { type: 'string', default: '1' },
       quality: { type: 'string', short: 'q', default: '1080p' },
       size: { type: 'string' },
       fps: { type: 'string', default: '60' },
@@ -152,7 +158,12 @@ const isUrl = /^https?:\/\//i.test(input);
 const isDemo = input === 'demo';
 if (!(o.preset in PRESETS)) fail(`Unknown shot "${o.preset}". Try one of: ${list(Object.keys(PRESETS))}.`);
 if (!DEVICES.includes(o.device)) fail(`Unknown device "${o.device}". Try one of: ${list(DEVICES)}.`);
-if (!BACKDROPS.includes(o.bg)) fail(`Unknown backdrop "${o.bg}". Try one of: ${list(BACKDROPS)}.`);
+if (isHex(o.bg)) o.bg = `#${o.bg.replace('#', '').toLowerCase()}`;
+else if (!BACKDROPS.includes(o.bg)) fail(`Unknown backdrop "${o.bg}". Try one of: ${list(BACKDROPS)}, or a color like "#1d3b2a".`);
+if (!LAYOUTS.includes(o.layout)) fail(`--layout must be one of: ${list(LAYOUTS)}.`);
+const zoom = Number(o.zoom);
+if (!(zoom >= 0.8 && zoom <= 1.25)) fail('--zoom must be between 0.8 and 1.25.');
+o.aspect ??= o.device === 'phone' ? '9:16' : '16:9';
 if (!FINISHES.includes(o.finish)) fail(`Unknown finish "${o.finish}". Try one of: ${list(FINISHES)}.`);
 const fps = Number(o.fps);
 if (!(fps >= 1 && fps <= 120)) fail('--fps must be between 1 and 120.');
@@ -396,6 +407,8 @@ try {
     background: o.bg,
     title: o.title,
     subtitle: o.subtitle,
+    layout: o.layout,
+    zoom,
     url: address,
     duration,
     width,

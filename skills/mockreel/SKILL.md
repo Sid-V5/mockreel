@@ -52,7 +52,9 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | Dramatic opener | `-p reveal -b black` (lights come up on the device) |
 | Product shot for a landing page | `-p hero -b white` |
 | Web app | `-d browser -p float -b fog` (the address bar shows the page's host; change it with `--address`) |
-| Mobile app | `-d phone -p flip -a 9:16` |
+| Mobile app | `-d phone -p flip` (a phone renders 9:16 unless you set `-a`) |
+| Mobile app in a landscape post | `-d phone -a 16:9 -t "..."` (the title goes beside the phone) |
+| Brand color backdrop | `-b "#1d3b2a"` (any hex color; titles turn dark on light colors) |
 | Desktop and mobile together | `-p duo -b cobalt` |
 | Cut into the raw footage | `-p dive` (ends with the screen filling the frame) |
 | A full turn for a teaser | `-p turntable` |
@@ -64,9 +66,11 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 
 - Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
 - Devices: `laptop` `phone` `tablet` `browser`
-- Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`
+- Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`, or any `#rrggbb`
 - Finishes: `silver` (default) `graphite` `midnight` `sand`
-- Aspect: `16:9` (default) `9:16` `1:1` `4:5`. Quality: `720p` `1080p` (default) `1440p` `4k`, or `--size WxH`
+- Aspect: `16:9` (default; `9:16` for a phone) `9:16` `1:1` `4:5`. Quality: `720p` `1080p` (default) `1440p` `4k`, or `--size WxH`
+- Title position: `--layout auto` (default) `above` `beside`. Long titles wrap and shrink to fit.
+- Framing: `--zoom 0.8` to `1.25`. Pull back (below 1) if a check still shows the device touching an edge.
 - `--fps` up to 120 (default 60). `--duration` in seconds (each shot has its own default)
 
 All flags: `npx mockreel --help`.

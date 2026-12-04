@@ -27,4 +27,30 @@ export const BACKDROPS: Backdrop[] = [
 
 export const DEFAULT_BACKDROP = 'graphite';
 
-export const getBackdrop = (id: string) => BACKDROPS.find((b) => b.id === id) ?? BACKDROPS[0];
+/** Any colour as a backdrop: `#rrggbb`. */
+export const isCustomColor = (id: string) => /^#[0-9a-f]{6}$/i.test(id);
+
+const custom = new Map<string, Backdrop>();
+
+/** A paper in any colour. Titles flip to dark on light papers; dark papers get a glossy floor. */
+function customBackdrop(hex: string): Backdrop {
+  const lin = (i: number) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * lin(1) + 0.7152 * lin(3) + 0.0722 * lin(5);
+  const id = hex.toLowerCase();
+  return { id, name: id.toUpperCase(), color: id, light: lum > 0.2, gloss: lum < 0.03 ? 0.28 : lum < 0.2 ? 0.16 : 0 };
+}
+
+export function getBackdrop(id: string): Backdrop {
+  const b = BACKDROPS.find((x) => x.id === id);
+  if (b) return b;
+  if (!isCustomColor(id)) return BACKDROPS[0];
+  let c = custom.get(id);
+  if (!c) {
+    if (custom.size > 64) custom.clear(); // dragging through a colour picker makes many
+    custom.set(id, (c = customBackdrop(id)));
+  }
+  return c;
+}

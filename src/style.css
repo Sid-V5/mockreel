@@ -355,19 +355,33 @@ body.dragging .drop-veil {
   min-width: 0;
 }
 .shot-list {
-  display: flex;
+  /* Thumbnails share the width (72 to 128 px each) so every shot stays in view at
+     any zoom level; only when even 72 px won't fit does the strip scroll, with a
+     fade on the side that has more. */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(72px, 128px);
   gap: 4px;
   padding: 10px 16px 12px;
   overflow-x: auto;
   scrollbar-width: none;
   scroll-snap-type: x proximity;
   scroll-padding-inline: 16px; /* snapping and scrollIntoView keep the side padding */
+  --fade-l: 0px;
+  --fade-r: 0px;
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.shot-list.more-left {
+  --fade-l: 40px;
+}
+.shot-list.more-right {
+  --fade-r: 40px;
 }
 .shot-list::-webkit-scrollbar {
   display: none;
 }
 .shot {
-  flex: none;
+  min-width: 0;
   display: grid;
   gap: 6px;
   justify-items: start;
@@ -385,13 +399,18 @@ body.dragging .drop-veil {
 }
 .shot canvas {
   display: block;
-  width: 120px;
-  height: 68px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 240 / 136;
   border-radius: var(--r-sm);
   background: #191919;
   transition: box-shadow 160ms var(--ease-out);
 }
 .shot span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 520;
   padding-left: 1px;
@@ -684,6 +703,49 @@ input[type='range']::-moz-range-thumb {
 }
 .swatch:active {
   transform: scale(0.94);
+}
+/* the last backdrop swatch opens a colour picker, then wears the colour */
+.swatch.custom {
+  display: grid;
+  place-items: center;
+  background: var(--raised);
+  color: var(--text-2);
+}
+.swatch.custom svg {
+  width: 14px;
+  height: 14px;
+}
+.swatch.custom.picked svg {
+  display: none;
+}
+.swatches {
+  position: relative;
+}
+.color-input {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.value.reset {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  cursor: pointer;
+}
+.value.reset:disabled {
+  cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+  .value.reset:not(:disabled):hover {
+    color: var(--text);
+  }
 }
 .swatch.clear {
   background: repeating-conic-gradient(#5a5a5a 0 25%, #3a3a3a 0 50%) 0 0 / 8px 8px;
