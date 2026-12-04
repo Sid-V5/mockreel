@@ -192,7 +192,16 @@ class Accumulator {
   private out = new THREE.ShaderMaterial({
     uniforms: { map: { value: null }, scale: { value: 1 } },
     vertexShader: ACC_VERT,
-    fragmentShader: `uniform sampler2D map; uniform float scale; varying vec2 vUv; void main() { gl_FragColor = texture2D(map, vUv) * scale; }`,
+    // The average has more precision than 8 bits: a triangular dither of one code value keeps dark
+    // gradients smooth instead of banding, and gives video encoders grain to hold instead of flat steps.
+    fragmentShader: `uniform sampler2D map; uniform float scale; varying vec2 vUv;
+      float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+      void main() {
+        vec4 c = texture2D(map, vUv) * scale;
+        float n = ign(gl_FragCoord.xy) + ign(gl_FragCoord.xy + vec2(47.0, 17.0)) - 1.0;
+        c.rgb += n / 255.0 * step(0.002, c.a);
+        gl_FragColor = c;
+      }`,
     blending: THREE.NoBlending,
     depthTest: false,
     depthWrite: false,

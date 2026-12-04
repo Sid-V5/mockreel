@@ -6,7 +6,10 @@ browser or from the command line, and your files never leave your device.
 
 [Open the studio](https://sid-v5.github.io/mockreel/), or run `npx mockreel demo`.
 
-<img src="docs/hero.webp" width="880" alt="Five shots made with Mockreel: a laptop lit up in the dark, a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone beside its title on sand, and a browser window floating on gray">
+<picture>
+  <source srcset="docs/hero.avif" type="image/avif">
+  <img src="docs/hero.webp" width="880" alt="Five shots made with Mockreel: a laptop lit up in the dark, a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone beside its title on sand, and a browser window floating on gray">
+</picture>
 
 ## What you get
 
@@ -16,7 +19,7 @@ browser or from the command line, and your files never leave your device.
 - **Kinetic titles.** Words rise one by one from a masked line, the subtitle follows, and the camera keeps moving underneath.
 - **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent, or any color you pick.
 - **Made to fit.** Titles wrap and shrink to fit the frame, and sit beside a phone in a landscape video instead of above it. A phone starts in 9:16. Zoom the camera in or out of any shot.
-- **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, GIF, or a PNG still.
+- **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, animated AVIF for a README (a tenth the size of a GIF), GIF, or a PNG still.
 - **Frame-exact export.** Each frame is rendered at its exact time, so a slow machine takes longer but never drops a frame.
 - **Private.** No account, no upload, no watermark. The studio is a static page, and the command-line tool runs the same page on your machine.
 - **Agent ready.** One command installs a skill that lets Claude Code make a launch video of the app you're building.
@@ -63,7 +66,7 @@ while the camera moves.
 You need Node 20.19 or newer and Chrome or Edge (or run `npx playwright install chromium`).
 The tool runs the studio in a headless browser, which decodes your input, renders on the
 GPU and encodes with the hardware video encoder when there is one. ffmpeg, installed
-alongside on most platforms, is only used for GIF and MOV output.
+alongside on most platforms, is only used for AVIF, GIF and MOV output.
 
 | Option | Values | Default |
 | --- | --- | --- |
@@ -81,7 +84,7 @@ alongside on most platforms, is only used for GIF and MOV output.
 | `--size` | An exact size such as `1920x1080`, instead of aspect and quality | |
 | `--fps` | 1 to 120 | 60 |
 | `--duration` | Length in seconds | the shot's length |
-| `-o`, `--out` | `.mp4`, `.webm` (keeps transparency), `.mov` (ProRes 4444), `.gif`, or `.png` for one frame | `mockreel-<shot>.mp4` |
+| `-o`, `--out` | `.mp4`, `.webm` (keeps transparency), `.mov` (ProRes 4444), `.avif` or `.gif` (animated, for a README), or `.png` for one frame | `mockreel-<shot>.mp4` |
 | `--at` | The moment to save, for `.png` | half a second before the end |
 | `--viewport` | Window size when recording a URL | `1440x900`, phone `390x844` |
 | `--no-scroll` | Record a URL without scrolling | |
@@ -162,7 +165,7 @@ npm install
 npm run dev        # the studio at http://localhost:5173
 npm run typecheck
 npm run build      # the static site in dist/, which the command-line tool uses
-npm run media      # regenerates docs/hero.webp and public/og.png
+npm run media      # regenerates docs/hero.avif, docs/hero.webp and public/og.png
 ```
 
 | Path | Contents |

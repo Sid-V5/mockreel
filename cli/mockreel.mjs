@@ -41,7 +41,7 @@ const isHex = (v) => /^#?[0-9a-f]{6}$/i.test(v);
 const ASPECTS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 const QUALITIES = { '720p': 720, '1080p': 1080, '1440p': 1440, '4k': 2160 };
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
-const OUT_EXT = ['.mp4', '.webm', '.mov', '.gif', '.png'];
+const OUT_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.png'];
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -72,7 +72,7 @@ ${c.bold('Options')}
       --fps <n>          frames per second, up to 120 ${c.dim('(60)')}
       --sharp            no motion blur or depth of field ${c.dim('(faster)')}
       --duration <sec>   clip length ${c.dim("(the shot's default)")}
-  -o, --out <file>       .mp4, .webm (keeps transparency), .mov (ProRes 4444), .gif, or .png for one frame
+  -o, --out <file>       .mp4, .webm (keeps transparency), .mov (ProRes 4444), .avif or .gif (animated, for READMEs), or .png
       --at <sec>         moment to save for .png output ${c.dim('(half a second before the end)')}
       --viewport <WxH>   browser size when capturing a URL ${c.dim('(1440x900, phone 390x844)')}
       --no-scroll        capture a URL without scrolling
@@ -194,7 +194,7 @@ const transparent = o.bg === 'transparent';
 const out = resolve(o.out ?? `mockreel-${o.preset}.${transparent ? 'webm' : 'mp4'}`);
 const outExt = extname(out).toLowerCase();
 if (!OUT_EXT.includes(outExt)) fail(`--out must end in ${list(OUT_EXT)}.`);
-if (transparent && (outExt === '.mp4' || outExt === '.gif')) {
+if (transparent && (outExt === '.mp4' || outExt === '.gif' || outExt === '.avif')) {
   console.warn(c.dim(`\n  Note: ${outExt.slice(1).toUpperCase()} can't hold transparency, so the backdrop renders black. Use .webm, .mov or .png to keep it.`));
 }
 if (!existsSync(join(DIST, 'index.html'))) fail(`The built app is missing at ${DIST}. Run "npm run build" first.`);
@@ -451,13 +451,17 @@ try {
       writeFileSync(out, Buffer.concat(parts));
       step('Rendered', `${total} frames, encoded in the browser at ${(total / (res.ms / 1000)).toFixed(0)} fps`);
     } else {
-      const bin = await ffmpeg(outExt === '.gif' || outExt === '.mov' ? `Writing ${outExt.slice(1).toUpperCase()}` : 'Encoding this format');
+      const bin = await ffmpeg(['.gif', '.mov', '.avif'].includes(outExt) ? `Writing ${outExt.slice(1).toUpperCase()}` : 'Encoding this format');
       const keepAlpha = transparent && (outExt === '.webm' || outExt === '.mov');
-      const frameFormat = keepAlpha ? 'png' : 'jpeg';
+      // ProRes is a master format and AVIF keeps smooth gradients: both get lossless PNG frames.
+      // GIF quantizes to 256 colors anyway, so JPEG is fine there.
+      const frameFormat = keepAlpha || outExt === '.mov' || outExt === '.avif' ? 'png' : 'jpeg';
       const enc = {
         '.mp4': ['-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
         '.webm': ['-c:v', 'libvpx-vp9', '-pix_fmt', keepAlpha ? 'yuva420p' : 'yuv420p', '-b:v', '0', '-crf', '22', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '3'],
         '.mov': ['-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', keepAlpha ? 'yuva444p10le' : 'yuv444p10le'],
+        // Animated AVIF: AV1 in 10 bits. A tenth the size of WebP and no blocks on dark gradients.
+        '.avif': ['-vf', `fps=${Math.min(fps, 30)},scale='min(${width},1600)':-2:flags=lanczos,format=yuv420p10le`, '-c:v', 'libaom-av1', '-crf', '28', '-cpu-used', '6', '-row-mt', '1', '-loop', '0'],
         '.gif': ['-vf', `fps=${Math.min(fps, 30)},scale=${Math.min(width, 960)}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`, '-loop', '0'],
       }[outExt];
       const ff = spawn(bin, ['-y', '-v', 'error', '-f', 'image2pipe', '-c:v', frameFormat === 'png' ? 'png' : 'mjpeg', '-framerate', String(fps), '-i', '-', ...enc, out], {

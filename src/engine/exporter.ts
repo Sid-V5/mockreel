@@ -33,6 +33,16 @@ export function canExportInBrowser() {
   return typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
 }
 
+/**
+ * Constant quality, not a bitrate target: hardware encoders undershoot a variable bitrate on the
+ * studio's smooth dark gradients, which then band and block. H.264 at QP 15 holds them; the bitrate
+ * (0.16 bits per pixel, about 20 Mbps at 1080p60) is the fallback where quantizer mode is missing.
+ */
+function videoQuality(mb: typeof import('mediabunny'), codec: 'avc' | 'vp9', width: number, height: number, fps: number) {
+  const bitrate = Math.min(120e6, Math.max(6e6, Math.round(width * height * fps * 0.16)));
+  return new mb.Quality(codec === 'avc' ? { quantizer: 15, bitrate } : { bitrate, bitrateMode: 'variable' });
+}
+
 const support = new Map<string, Promise<boolean>>();
 
 /** Whether this browser can encode the requested video. Probing wakes the hardware encoder, so answers are kept. */
@@ -46,7 +56,7 @@ export function supportsVideo(format: VideoFormat, width: number, height: number
         width,
         height,
         frameRate: fps,
-        quality: mb.QUALITY_VERY_HIGH,
+        quality: videoQuality(mb, format === 'mp4' ? 'avc' : 'vp9', width, height, fps),
         alpha: alpha ? 'keep' : 'discard',
       }),
     );
@@ -70,7 +80,7 @@ export async function exportVideo(stage: Stage, opts: ExportOptions): Promise<Bl
   const format = opts.format ?? 'mp4';
   const alpha = format === 'webm' && !!opts.alpha;
   const codec = format === 'mp4' ? 'avc' : 'vp9';
-  const quality = mb.QUALITY_VERY_HIGH;
+  const quality = videoQuality(mb, codec, width, height, fps);
 
   if (!(await mb.canEncodeVideo(codec, { width, height, frameRate: fps, quality, alpha: alpha ? 'keep' : 'discard' }))) {
     throw new Error(

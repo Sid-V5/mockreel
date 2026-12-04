@@ -32,9 +32,8 @@ try {
   render(['demo', '-p', 'keynote', ...title, '-o', sample]);
   console.log(`out/mockreel-sample.mp4  ${size(sample)}`);
 
-  // The README montage: five shots with hard cuts, as animated WebP (a GIF is 5x larger).
-  // libwebp_anim, not libwebp: the plain encoder leaves ghosts of earlier frames on flat backdrops.
-  // Rendered at 1080p with motion blur, then scaled down: text and edges stay crisp.
+  // The README montage: five shots with hard cuts. Rendered at 1080p with motion blur into
+  // ProRes (no lossy step in between), then encoded once.
   const shots = [
     ['-p', 'reveal', '-b', 'black', '--duration', '4'],
     ['-p', 'keynote', ...title, '--duration', '4.5'],
@@ -43,20 +42,25 @@ try {
     ['-p', 'float', '-d', 'browser', '-b', 'fog', '--duration', '3'],
   ];
   const clips = shots.map((args, i) => {
-    const f = join(tmp, `clip${i}.mp4`);
+    const f = join(tmp, `clip${i}.mov`);
     render(['demo', ...args, '--size', '1920x1080', '--fps', '30', '-o', f]);
     return f;
   });
   const list = join(tmp, 'list.txt');
   writeFileSync(list, clips.map((f) => `file '${f.replaceAll('\\', '/')}'`).join('\n'));
-  const hero = join(root, 'docs/hero.webp');
-  execFileSync(
-    ffmpeg,
-    ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-vf', 'fps=25,scale=1000:-2:flags=lanczos',
-      '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', '86', '-compression_level', '6', '-preset', 'picture', '-loop', '0', hero],
-    { stdio: 'inherit' },
-  );
-  console.log(`docs/hero.webp           ${size(hero)}`);
+  const encode = (out, args) =>
+    execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, ...args, out], { stdio: 'inherit' });
+
+  // Animated AVIF: AV1 in 10 bits keeps the dark studio gradients smooth at a fraction of the size.
+  // (Animated WebP skips pixels that barely change between frames, which tiles dark gradients.)
+  const avif = join(root, 'docs/hero.avif');
+  encode(avif, ['-vf', 'scale=1600:-2:flags=lanczos,format=yuv420p10le', '-c:v', 'libaom-av1', '-crf', '28', '-cpu-used', '5', '-row-mt', '1', '-loop', '0']);
+  console.log(`docs/hero.avif           ${size(avif)}`);
+
+  // Fallback for browsers without AVIF. High quality keeps WebP's skipped-pixel threshold low.
+  const webp = join(root, 'docs/hero.webp');
+  encode(webp, ['-vf', 'fps=20,scale=720:-2:flags=lanczos,format=yuv420p', '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', '90', '-compression_level', '6', '-preset', 'picture', '-loop', '0']);
+  console.log(`docs/hero.webp           ${size(webp)}`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

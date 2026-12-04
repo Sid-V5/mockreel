@@ -13,7 +13,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 
 - Node 20.19 or newer
 - Google Chrome or Microsoft Edge (or Chromium: `npx playwright install chromium`)
-- ffmpeg, only for `.gif` and `.mov` output (installed with Mockreel on most platforms)
+- ffmpeg, only for `.avif`, `.gif` and `.mov` output (installed with Mockreel on most platforms)
 
 ## Workflow
 
@@ -61,7 +61,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | X or LinkedIn feed | `-a 16:9`, `-a 1:1` or `-a 4:5` |
 | Reels, TikTok or Shorts | `-a 9:16` |
 | Overlay for a video editor | `-b transparent -o clip.webm` (alpha) or `-o clip.mov` (ProRes 4444) |
-| README or docs | `-o demo.gif --size 960x540 --fps 20` |
+| README or docs | `-o demo.avif` (smooth and small; use `-o demo.gif --size 960x540 --fps 20` where AVIF won't play) |
 | Social image or thumbnail | `-o og.png --size 1200x630 --at 4` |
 
 - Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
