@@ -15,6 +15,22 @@ export const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 export const easeOutQuint = (t: number) => 1 - Math.pow(1 - t, 5);
 export const easeInOutSine = (t: number) => -(Math.cos(Math.PI * t) - 1) / 2;
 export const easeOutExpo = (t: number) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * t));
+export const easeInOutQuart = (t: number) => (t < 0.5 ? 8 * t * t * t * t : 1 - Math.pow(-2 * t + 2, 4) / 2);
+/** Ken Perlin's smootherstep: zero velocity and acceleration at both ends. */
+export const smoother = (t: number) => t * t * t * (t * (t * 6 - 15) + 10);
+/**
+ * Slow in, long glide out: the curve motion designers reach for on camera moves.
+ * Starts gently (no jolt on the first frame) and spends its second half settling.
+ */
+export const glide = (t: number, accel = 0.3) => {
+  // Quadratic in over [0, accel], quadratic out over the rest, joined with matching speed.
+  const k = clamp(t);
+  return k < accel ? (k * k) / accel : 1 - ((1 - k) * (1 - k)) / (1 - accel);
+};
+
+/** Smooth deterministic 1D noise in -1..1 (sum of incommensurate sines). For handheld drift. */
+export const drift = (t: number, seed = 0) =>
+  (Math.sin(t * 0.91 + seed * 1.7) * 0.5 + Math.sin(t * 1.73 + seed * 4.1) * 0.3 + Math.sin(t * 3.07 + seed * 2.3) * 0.2);
 
 /**
  * Closed-form critically/under-damped spring step response (0 → 1).

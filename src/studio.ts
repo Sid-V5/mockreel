@@ -27,6 +27,8 @@ interface State extends StageConfig {
   aspect: Aspect;
   res: Res;
   fps: Rate;
+  /** Motion blur and depth of field on export (and on a paused preview). */
+  blur: boolean;
 }
 
 const ASPECTS: Record<Aspect, [number, number]> = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
@@ -44,7 +46,10 @@ const DEVICES: { id: DeviceKind; name: string }[] = [
   { id: 'tablet', name: 'Tablet' },
   { id: 'browser', name: 'Browser' },
 ];
-const DEFAULTS: State = { ...DEFAULT_CONFIG, aspect: '16:9', res: 1080, fps: 60 };
+const DEFAULTS: State = { ...DEFAULT_CONFIG, aspect: '16:9', res: 1080, fps: 60, blur: true };
+/** Sub-frames per exported frame with blur on, and for a saved still (smoother bokeh). */
+const EXPORT_SAMPLES = 8;
+const STILL_SAMPLES = 24;
 /** Until you pick an aspect ratio, each device starts in the one it suits. */
 const aspectFor = (device: DeviceKind): Aspect => (device === 'phone' ? '9:16' : '16:9');
 const LAYOUT_NAMES: Record<TitleLayout, string> = { auto: 'Auto', above: 'Above', beside: 'Beside' };
@@ -215,6 +220,7 @@ function readHash(): Partial<State> {
   if (ASPECT_IDS.includes(ar as Aspect)) s.aspect = ar as Aspect;
   const res = Number(q.get('res'));
   if (RESOLUTIONS.some((r) => r.value === res)) s.res = res as Res;
+  if (q.get('blur') === '0') s.blur = false;
   const fps = Number(q.get('fps'));
   if (RATES.includes(fps as Rate)) s.fps = fps as Rate;
   return s;
@@ -559,6 +565,8 @@ function template() {
       </div>
       <div class="label spaced">Length <span class="value" data-ref="lenValue"></span></div>
       <input type="range" data-ref="len" min="${MIN_LEN}" max="${MAX_LEN}" step="0.5" aria-label="Length in seconds">
+      <label class="check spaced"><input type="checkbox" data-ref="blur"><span>Motion blur and depth of field</span></label>
+      <p class="hint">Like a film camera: moving edges smear and the backdrop falls out of focus. Pause the preview to see it.</p>
       <p class="hint" data-ref="formatHint" hidden></p>
     </section>
   </aside>
@@ -624,6 +632,7 @@ function refs(root: HTMLElement) {
     aspect: get('aspect'),
     res: get<HTMLSelectElement>('res'),
     fps: get<HTMLSelectElement>('fps'),
+    blur: get<HTMLInputElement>('blur'),
     len: get<HTMLInputElement>('len'),
     lenValue: get('lenValue'),
     formatHint: get('formatHint'),
@@ -675,6 +684,7 @@ export async function mountStudio(root: HTMLElement) {
   let t = 0;
   let playing = false;
   let lastNow = 0;
+  let lastLive = 0; // when the paused preview last drew sharp; refinement waits for scrubbing to settle
   let dirty = true;
   let warmed = false; // nothing draws until shaders are compiled: a draw would wait on them
   let raf = 0;
@@ -741,12 +751,27 @@ export async function mountStudio(root: HTMLElement) {
       dirty = true;
       raf = requestAnimationFrame(loop);
     }
-    if (!dirty || !visible) return;
+    if (!visible) return;
+    if (!dirty) {
+      // Paused: refine toward the exported look, one sub-frame per display frame, once
+      // scrubbing has settled. Converges in REFINE_SAMPLES frames, then goes idle.
+      if (playing || !state.blur || reduceMotion) return;
+      if (now - lastLive < 160) {
+        raf = requestAnimationFrame(loop);
+        return;
+      }
+      if (!stage.refine(t, `${JSON.stringify(stage.config)}|${mediaToken}`)) raf = requestAnimationFrame(loop);
+      return;
+    }
     dirty = false;
     stage.renderLive(t);
     syncTime();
     if (gov.tick(now)) applySize();
     hud.frame(now);
+    if (!playing && state.blur && !reduceMotion) {
+      lastLive = now;
+      if (!raf) raf = requestAnimationFrame(loop);
+    }
   }
 
   stage.onInvalidate = requestRender;
@@ -919,6 +944,7 @@ export async function mountStudio(root: HTMLElement) {
     check($.aspect, state.aspect);
     $.res.value = String(state.res);
     $.fps.value = String(state.fps);
+    $.blur.checked = state.blur;
     $.len.value = String(state.duration);
     $.len.style.setProperty('--p', `${((state.duration - MIN_LEN) / (MAX_LEN - MIN_LEN)) * 100}%`);
     $.lenValue.textContent = fmtSeconds(state.duration);
@@ -1018,6 +1044,7 @@ export async function mountStudio(root: HTMLElement) {
     if (aspectTouched) put('ar', state.aspect, '');
     put('res', state.res, DEFAULTS.res);
     put('fps', state.fps, DEFAULTS.fps);
+    if (!state.blur) q.set('blur', '0');
     const s = q.toString();
     history.replaceState(history.state, '', s ? `#${s}` : `${location.pathname}${location.search}`);
   }
@@ -1186,6 +1213,7 @@ export async function mountStudio(root: HTMLElement) {
     $.exportBtn.dataset.kbd = 'Esc';
     setProgress(0);
     stage.setSize(width, height, 1);
+    stage.samples = state.blur ? EXPORT_SAMPLES : 1;
     const started = performance.now();
     let shown = -1;
     try {
@@ -1235,7 +1263,8 @@ export async function mountStudio(root: HTMLElement) {
     exporting = true;
     stage.setSize(width, height, 1);
     try {
-      const blob = await exportPng(stage, f / state.fps, width, height);
+      stage.shutterFps = state.fps;
+      const blob = await exportPng(stage, f / state.fps, width, height, state.blur ? STILL_SAMPLES : 1);
       const name = `mockreel-${state.preset}-${(f / state.fps).toFixed(2)}s.png`;
       download(blob, name);
       toast(`Saved ${name}`);
@@ -1289,6 +1318,7 @@ export async function mountStudio(root: HTMLElement) {
   });
   $.res.addEventListener('change', () => update({ res: Number($.res.value) as Res }));
   $.fps.addEventListener('change', () => update({ fps: Number($.fps.value) as Rate }));
+  $.blur.addEventListener('change', () => update({ blur: $.blur.checked }));
   $.len.addEventListener('input', () => {
     lengthTouched = true;
     update({ duration: Number($.len.value) });

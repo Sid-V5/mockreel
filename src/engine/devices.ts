@@ -286,6 +286,10 @@ export abstract class Device extends THREE.Group {
     }
   }
   setOpen(_deg: number) {}
+  /** Screen brightness, 0 (off: dark glass that still reflects the studio) to 1. */
+  setPower(level: number) {
+    this.screen.material.color.setScalar(level);
+  }
   /** World-space centre, facing normal and size of the display. Call after updateMatrixWorld. */
   screenFrame() {
     const g = this.screen.geometry;
@@ -357,7 +361,7 @@ export class Laptop extends Device {
     groove.position.set(0, T + 0.0005, pz);
     const pad = new THREE.Mesh(
       roundedPlane(W * 0.4, D * 0.3, 0.05),
-      new THREE.MeshPhysicalMaterial({ color: f.body, metalness: 1, roughness: 0.55 }),
+      new THREE.MeshPhysicalMaterial({ color: f.body, metalness: 1, roughness: 0.44 }),
     );
     pad.rotation.x = -Math.PI / 2;
     pad.position.set(0, T + 0.001, pz);

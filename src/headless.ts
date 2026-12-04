@@ -7,7 +7,8 @@ import { Stage, type StageConfig } from './engine/stage';
 export interface HeadlessApi {
   ready: true;
   presets: { id: string; name: string; blurb: string; duration: number }[];
-  setup(cfg: Partial<StageConfig> & { width: number; height: number }): void;
+  /** `samples` sub-frames per frame give motion blur and depth of field (1: sharp); `fps` times the shutter. */
+  setup(cfg: Partial<StageConfig> & { width: number; height: number; samples?: number; fps?: number }): void;
   loadFrames(base: string, count: number, fps: number, ext: string): Promise<{ aspect: number; duration: number }>;
   loadImage(url: string): Promise<void>;
   loadVideo(url: string): Promise<{ duration: number; width: number; height: number }>;
@@ -58,8 +59,10 @@ export async function mountHeadless() {
     ready: true,
     presets: PRESETS.map(({ id, name, blurb, duration }) => ({ id, name, blurb, duration })),
     setup(cfg) {
-      const { width, height, ...rest } = cfg;
+      const { width, height, samples, fps, ...rest } = cfg;
       stage.configure(rest);
+      if (samples) stage.samples = Math.max(1, Math.min(64, Math.round(samples)));
+      if (fps) stage.shutterFps = fps;
       stage.setSize(width, height, 1);
       comp.width = width;
       comp.height = height;

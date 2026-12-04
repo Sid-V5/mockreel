@@ -24,14 +24,14 @@ const REPO = String(PKG.repository?.url ?? PKG.homepage ?? 'https://github.com/s
   .replace(/\.git$/, '');
 
 const PRESETS = {
-  keynote: { duration: 6, blurb: 'Settles onto the paper, the lid opens, the camera pushes in.' },
+  keynote: { duration: 6, blurb: 'The lid opens, the screen powers on and the camera rises to meet it.' },
   reveal: { duration: 6, blurb: 'Lights come up on the device as the camera rises, then a glint crosses the screen.' },
-  hero: { duration: 6, blurb: 'A three-quarter product shot with a slow parallax orbit.' },
+  hero: { duration: 6, blurb: 'A three-quarter arc around the device with a shallow focus.' },
   turntable: { duration: 6, blurb: 'One full turn on the spot, easing in and out.' },
-  flip: { duration: 5, blurb: 'Starts facing away, flips around, then pushes in.' },
+  flip: { duration: 5, blurb: 'Winds up, flips around to face you, then settles as the camera pushes in.' },
   dive: { duration: 5, blurb: 'Flies into the screen until it fills the frame.' },
   float: { duration: 6, blurb: 'A weightless tilt with a slow drift, made for landing pages.' },
-  duo: { duration: 6, blurb: 'Your main device with a phone sliding in front of it.' },
+  duo: { duration: 6, blurb: 'Your main device with a phone gliding in beside it.' },
 };
 const DEVICES = ['laptop', 'phone', 'tablet', 'browser'];
 const BACKDROPS = ['graphite', 'black', 'white', 'fog', 'sand', 'butter', 'sage', 'cobalt', 'red', 'transparent'];
@@ -70,6 +70,7 @@ ${c.bold('Options')}
   -q, --quality <q>      ${list(Object.keys(QUALITIES))} ${c.dim('(1080p)')}
       --size <WxH>       exact output size, overrides aspect and quality
       --fps <n>          frames per second, up to 120 ${c.dim('(60)')}
+      --sharp            no motion blur or depth of field ${c.dim('(faster)')}
       --duration <sec>   clip length ${c.dim("(the shot's default)")}
   -o, --out <file>       .mp4, .webm (keeps transparency), .mov (ProRes 4444), .gif, or .png for one frame
       --at <sec>         moment to save for .png output ${c.dim('(half a second before the end)')}
@@ -118,6 +119,7 @@ try {
       'no-scroll': { type: 'boolean', default: false },
       browser: { type: 'string' },
       ffmpeg: { type: 'boolean', default: false },
+      sharp: { type: 'boolean', default: false },
       version: { type: 'boolean', short: 'v', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -413,6 +415,9 @@ try {
     duration,
     width,
     height,
+    fps,
+    // Sub-frames per frame: motion blur and depth of field. A still gets more, for smooth bokeh.
+    samples: o.sharp ? 1 : outExt === '.png' ? 24 : 8,
   });
 
   if (media.kind === 'video') {

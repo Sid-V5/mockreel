@@ -130,8 +130,8 @@ export async function exportVideo(stage: Stage, opts: ExportOptions): Promise<Bl
 }
 
 /** The frame at time t as a PNG (keeps transparency). */
-export async function exportPng(stage: Stage, t: number, width: number, height: number): Promise<Blob> {
-  await stage.renderExact(t);
+export async function exportPng(stage: Stage, t: number, width: number, height: number, samples = stage.samples): Promise<Blob> {
+  await stage.renderExact(t, samples);
   const comp = document.createElement('canvas');
   comp.width = width;
   comp.height = height;

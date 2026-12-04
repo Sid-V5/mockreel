@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Device, DeviceKind } from './devices';
-import { clamp, deg, easeInOutCubic, easeInOutSine, easeOutCubic, easeOutQuint, float, lerp, range, spring, springAt } from './motion';
+import { deg, drift, easeInOutCubic, easeInOutQuart, easeInOutSine, easeOutCubic, easeOutExpo, float, glide, lerp, range, smoother } from './motion';
 
 export interface Shot {
   t: number; // seconds
@@ -10,8 +10,12 @@ export interface Shot {
   camera: THREE.PerspectiveCamera;
   /** Camera distance that frames a device (by its half-extents) or a sphere of `radius`. */
   fit(target: Device | number): number;
-  /** Point the camera from spherical coords around `target`. */
+  /** Point the camera from spherical coords around `target`, and focus the lens on it. */
   orbit(target: THREE.Vector3, azimuthDeg: number, elevationDeg: number, distance: number): void;
+  /** Where the lens is focused (set by orbit). Depth of field blurs what's nearer or farther. */
+  focus: THREE.Vector3;
+  /** Lens aperture, relative: 1 is the default shallow focus, 0 keeps everything sharp. Reset every frame. */
+  aperture: number;
   /** Studio light level, 0 (dark) to 1. Screens stay lit. Reset to 1 every frame. */
   exposure: number;
   /** Progress of a light glint across the screens, 0 to 1; off outside that. Reset every frame. */
@@ -35,15 +39,27 @@ const _focus = new THREE.Vector3();
 const _target = new THREE.Vector3();
 const _end = new THREE.Vector3();
 
+/*
+ * Choreography rules, borrowed from product film work:
+ *  - One main move and one supporting move per shot. The camera never stops dead:
+ *    it glides through the whole clip, so the last frame still has life in it.
+ *  - Device moves finish early and settle without bouncing; the camera carries on.
+ *  - Moves overlap: each begins before the last one ends.
+ *  - Nothing passes through the paper or through another device.
+ */
+
 function reset(d: Device) {
   d.position.set(0, 0, 0);
   d.rotation.set(0, 0, 0);
   d.scale.setScalar(1);
+  d.setPower(1);
+  d.setOpen(108);
 }
 
 /** Where the camera should look: the visual centre of a device, following its height. */
 function focus(d: Device, out = _focus) {
-  return d.kind === 'laptop' ? out.set(0, 0.85 + d.position.y, -0.3) : out.set(0, d.position.y, 0);
+  if (d.kind === 'laptop') return out.set(d.position.x, 0.85 + d.position.y, d.position.z - 0.3);
+  return out.set(d.position.x, d.position.y, d.position.z);
 }
 
 /** Resting height. Laptops sit on the paper; slates hover so their shadow reads. */
@@ -51,72 +67,95 @@ function lift(d: Device) {
   return d.kind === 'laptop' ? 0 : d.kind === 'browser' ? 1.3 : 1.05;
 }
 
+/** A barely-there handheld sway, in degrees. Applied after the camera is aimed. */
+function handheld(s: Shot, amount: number) {
+  s.camera.rotateY(deg(drift(s.t * 0.8, 1) * amount));
+  s.camera.rotateX(deg(drift(s.t * 0.8, 2) * amount * 0.6));
+}
+
+/** The screen powers on: a quick rise with a soft tail, like a panel's backlight. */
+const powerOn = (t: number, at: number) => easeOutCubic(range(t, at, at + 0.7));
+
 export const PRESETS: Preset[] = [
   {
     id: 'keynote',
     name: 'Keynote',
-    blurb: 'Settles onto the paper, the lid opens, the camera pushes in.',
+    blurb: 'The lid opens and the screen powers on as the camera arcs in.',
     duration: 6,
     still: 0.8,
     cast: (m) => [m],
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      // Critically damped: lands without bouncing through the floor.
-      const drop = spring(s.t, 70, 17);
-      const turn = springAt(s.t, 0.1, 40, 13);
-      d.position.y = lift(d) + lerp(1.1, 0, drop);
-      d.rotation.y = lerp(deg(-38), deg(-8), turn);
-      if (d.kind === 'laptop') d.setOpen(lerp(0, 108, springAt(s.t, 0.55, 55, 11)));
-      else d.rotation.x = lerp(deg(40), deg(-4), turn);
-      const push = easeInOutSine(range(s.t, 0, s.duration));
-      const rise = easeOutCubic(range(s.t, 0, s.duration * 0.6));
-      s.orbit(focus(d), lerp(-14, 6, push), lerp(24, 9, rise), s.fit(d) * lerp(1.28, 0.98, push));
-      s.glint = easeInOutSine(range(s.t, 2.6, 3.7));
+      const k = glide(s.p, 0.25);
+      if (d.kind === 'laptop') {
+        // A hand-paced open: eases out of closed, eases into the stop.
+        d.rotation.y = lerp(deg(-24), deg(-6), easeInOutSine(s.p));
+        const open = easeInOutQuart(range(s.t, 0.35, 2.3));
+        d.setOpen(lerp(0, 108, open));
+        d.setPower(powerOn(s.t, 1.55));
+        // The camera tilts up with the lid: aimed at the closed laptop, then at the screen.
+        const aim = focus(d);
+        aim.y = lerp(0.3, aim.y, smoother(range(s.t, 0.2, 2.6)));
+        s.orbit(aim, lerp(-30, 7, k), lerp(26, 9, k), s.fit(d) * lerp(1.3, 0.97, k));
+      } else {
+        // Slates turn in from edge-on, the screen dark until it faces the camera.
+        d.position.y = lift(d);
+        const turn = easeOutExpo(range(s.t, 0.2, 2.6));
+        d.rotation.y = lerp(deg(-82), deg(-10), turn);
+        d.rotation.x = lerp(deg(8), deg(-4), turn);
+        d.setPower(powerOn(s.t, 1.1));
+        s.orbit(focus(d), lerp(-16, 6, k), lerp(16, 7, k), s.fit(d) * lerp(1.22, 0.98, k));
+      }
+      s.glint = easeInOutSine(range(s.t, 2.9, 4.0));
     },
   },
   {
     id: 'reveal',
     name: 'Reveal',
-    blurb: 'Lights come up on the device as the camera rises, then a glint crosses the screen.',
+    blurb: 'The screen glows in the dark, the lights come up as the camera rises, then a glint crosses the glass.',
     duration: 6,
     still: 0.85,
     cast: (m) => [m],
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.02, 0.8));
-      d.rotation.y = lerp(deg(-30), deg(-14), easeOutCubic(range(s.t, 0, 4.5)));
+      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.015, 0.8));
+      d.rotation.y = lerp(deg(-34), deg(-14), glide(range(s.t, 0, 5), 0.2));
       if (d.kind !== 'laptop') d.rotation.x = deg(-6);
       // The screen glows in the dark first; the studio fades up around it.
-      s.exposure = easeInOutSine(range(s.t, 0.3, 2.6));
-      s.glint = easeInOutSine(range(s.t, 3.0, 4.2));
-      const k = easeInOutCubic(range(s.t, 0, s.duration));
-      s.orbit(focus(d), lerp(-6, 12, k), lerp(3, 15, k), s.fit(d) * lerp(0.98, 1.12, k));
+      s.exposure = smoother(range(s.t, 0.4, 2.8));
+      s.glint = easeInOutSine(range(s.t, 3.1, 4.3));
+      const k = glide(s.p, 0.35);
+      // A pedestal move: the camera rises from below the device's eye line.
+      s.orbit(focus(d), lerp(-8, 12, k), lerp(1, 15, k), s.fit(d) * lerp(0.94, 1.1, k));
+      handheld(s, 0.12);
     },
   },
   {
     id: 'hero',
-    name: 'Hero tilt',
-    blurb: 'A three-quarter product shot with a slow parallax orbit.',
+    name: 'Hero arc',
+    blurb: 'A three-quarter product shot: the camera arcs around the device with shallow focus.',
     duration: 6,
     still: 0.55,
     cast: (m) => [m],
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.03, 1.1));
-      d.rotation.y = deg(-24) + float(s.t, deg(2), 0.7);
-      if (d.kind !== 'laptop') d.rotation.x = deg(-10);
-      const settle = easeOutQuint(range(s.t, 0, 1.2));
+      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.02, 0.9));
+      d.rotation.y = deg(-22);
+      if (d.kind !== 'laptop') d.rotation.x = deg(-8);
+      // Constant-feeling arc: sine in and out over the whole clip.
       const k = easeInOutSine(s.p);
-      s.orbit(focus(d), lerp(-30, 14, k), lerp(20, 12, k), s.fit(d) * lerp(1.35, 1.05, settle));
+      s.orbit(focus(d), lerp(-40, 22, k), lerp(15, 10, k), s.fit(d) * lerp(1.12, 1.0, k));
+      s.aperture = 1.4;
+      handheld(s, 0.08);
     },
   },
   {
     id: 'turntable',
     name: 'Turntable',
-    blurb: 'One full turn on the spot, easing in and out.',
+    blurb: 'One full turn on the spot, easing in and out, as the camera eases closer.',
     duration: 6,
     still: 0.36,
     cast: (m) => [m],
@@ -124,31 +163,35 @@ export const PRESETS: Preset[] = [
       const d = s.devices[0];
       reset(d);
       d.position.y = lift(d);
-      d.rotation.y = deg(-360) * (1 - easeInOutCubic(s.p));
-      s.orbit(focus(d), 0, 14, s.fit(d) * 1.12);
+      d.rotation.y = deg(-20) - deg(360) * smoother(range(s.t, 0.2, s.duration - 0.3));
+      s.orbit(focus(d), 0, lerp(18, 13, easeInOutSine(s.p)), s.fit(d) * lerp(1.2, 1.08, easeInOutSine(s.p)));
     },
   },
   {
     id: 'flip',
     name: 'Flip',
-    blurb: 'Starts facing away, flips around, then pushes in.',
+    blurb: 'Starts facing away, winds up, flips around, then pushes in.',
     duration: 5,
     still: 0.5,
     cast: (m) => [m],
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      d.position.y = lift(d);
-      const flip = springAt(s.t, 0.35, 90, 12);
+      // Anticipation: a small wind-up the other way before the turn.
+      const wind = easeInOutSine(range(s.t, 0.1, 0.45)) * (1 - easeInOutCubic(range(s.t, 0.45, 0.9)));
+      const flip = easeInOutQuart(range(s.t, 0.4, 1.75));
+      const base = d.kind === 'laptop' ? 0 : -8;
+      d.rotation.y = deg(lerp(180, base, flip) + wind * 12);
       if (d.kind === 'laptop') {
-        d.rotation.y = lerp(deg(180), deg(0), flip);
         d.setOpen(lerp(85, 108, flip));
       } else {
-        d.rotation.y = lerp(deg(-180), deg(-6), flip);
-        d.rotation.z = lerp(deg(-12), 0, flip);
+        // Slates rise a little through the turn and settle back: weight, not a hinge.
+        d.position.y = lift(d) + Math.sin(Math.PI * flip) * 0.12;
+        // The wide browser window tilts less, so its corner clears the paper.
+        d.rotation.z = deg(lerp(d.kind === 'browser' ? -5 : -10, 0, flip));
       }
-      const push = easeInOutCubic(range(s.t, 1.4, s.duration));
-      s.orbit(focus(d), lerp(0, -6, push), lerp(8, 4, push), s.fit(d) * lerp(1.15, 0.86, push));
+      const push = glide(range(s.t, 1.3, s.duration), 0.3);
+      s.orbit(focus(d), lerp(4, -7, push), lerp(9, 4, push), s.fit(d) * lerp(1.16, 0.86, push));
     },
   },
   {
@@ -177,6 +220,8 @@ export const PRESETS: Preset[] = [
       s.orbit(_target, lerp(-32, 0, k), lerp(22, 0, k), dist);
       s.camera.position.lerp(_end, k * k);
       s.camera.lookAt(_target);
+      // The screen ends flat and in focus.
+      s.aperture = 1 - k;
     },
   },
   {
@@ -190,12 +235,13 @@ export const PRESETS: Preset[] = [
       const d = s.devices[0];
       reset(d);
       // Laptops float too, so the tilt never clips the paper.
-      d.position.y = (d.kind === 'laptop' ? 0.5 : lift(d)) + float(s.t, 0.05, 0.9);
-      const settle = easeOutQuint(range(s.t, 0, 2));
-      d.rotation.set(deg(lerp(-30, -18, settle)), deg(lerp(34, 22, settle)) + float(s.t, deg(1.5), 0.6), deg(lerp(6, 3, settle)));
-      if (d.kind === 'laptop') d.rotation.x = deg(lerp(-8, 0, settle));
-      const k = clamp(s.p);
-      s.orbit(focus(d), lerp(4, -4, k), lerp(14, 8, k), s.fit(d) * lerp(1.18, 1.0, easeInOutSine(k)));
+      d.position.y = (d.kind === 'laptop' ? 0.55 : lift(d) + (d.kind === 'browser' ? 0.06 : 0)) + float(s.t, 0.045, 0.9);
+      const settle = easeOutExpo(range(s.t, 0, 2.4));
+      d.rotation.set(deg(lerp(-34, -18, settle)), deg(lerp(38, 22, settle)) + float(s.t, deg(1.5), 0.6), deg(lerp(8, 3, settle)));
+      if (d.kind === 'laptop') d.rotation.x = deg(lerp(-10, 0, settle));
+      const k = easeInOutSine(s.p);
+      s.orbit(focus(d), lerp(5, -5, k), lerp(14, 8, k), s.fit(d) * lerp(1.18, 1.0, k));
+      handheld(s, 0.1);
     },
   },
   {
@@ -203,7 +249,7 @@ export const PRESETS: Preset[] = [
     // rebuild the cast once instead of twice.
     id: 'duo',
     name: 'Duo',
-    blurb: 'Your main device with a phone sliding in front of it.',
+    blurb: 'Your main device, with a phone gliding in to stand beside it.',
     duration: 6,
     still: 0.75,
     cast: (m) => (m === 'phone' ? ['laptop', 'phone'] : [m, 'phone']),
@@ -211,14 +257,24 @@ export const PRESETS: Preset[] = [
       const [a, b] = s.devices;
       reset(a);
       reset(b);
-      a.position.set(-0.35, lift(a), 0);
-      a.rotation.y = deg(-14);
-      const pin = springAt(s.t, 0.5, 70, 11);
-      b.position.set(lerp(3.2, 1.25, pin), lerp(0.5, 0.86, pin) + float(s.t, 0.02), lerp(1.6, 0.9, pin));
-      b.rotation.y = lerp(deg(-60), deg(-18), pin);
-      b.rotation.x = deg(-4);
-      const k = easeInOutSine(s.p);
-      s.orbit(_target.set(0.25, 0.8 + (a.kind === 'laptop' ? 0 : a.position.y * 0.5), 0.1), lerp(-22, 4, k), lerp(18, 10, k), s.fit(2.25) * lerp(1.15, 1.0, k));
+      a.position.set(-0.55, lift(a), 0);
+      a.rotation.y = deg(-16);
+      if (a.kind !== 'laptop') a.rotation.x = deg(-4);
+      // The phone stands on the paper in front of the laptop's right corner, clear of
+      // it (checked against every frame), and glides in along the floor.
+      const pin = easeOutExpo(range(s.t, 0.45, 2.6));
+      const rest = b.half[1] + 0.004;
+      b.position.set(lerp(3.9, 1.9, pin), rest, lerp(1.4, 0.8, pin));
+      b.rotation.y = lerp(deg(-64), deg(-24), pin);
+      b.setPower(powerOn(s.t, 1.4));
+      const k = glide(s.p, 0.3);
+      s.orbit(
+        _target.set(0.6, 0.78 + (a.kind === 'laptop' ? 0 : a.position.y * 0.35), 0.35),
+        lerp(-24, 5, k),
+        lerp(16, 9, k),
+        s.fit(2.6) * lerp(1.12, 0.98, k),
+      );
+      s.glint = easeInOutSine(range(s.t, 3.0, 4.1));
     },
   },
 ];

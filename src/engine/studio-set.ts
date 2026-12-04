@@ -35,9 +35,20 @@ const FloorReflectionShader = {
       float r = length(vWorld.xz * vec2(0.8, 1.0));
       float fade = 1.0 - smoothstep(0.4, 2.6, r);
       fade *= smoothstep(-3.3, -2.0, vWorld.z); // gone before the floor curves into the wall
-      float lod = mix(0.6, 3.0, smoothstep(0.3, 2.4, r));
-      // Clamp: a specular highlight in the linear target would bloom into a glow.
-      vec3 c = min(textureLod(tDiffuse, vUv.xy / vUv.w, lod).rgb, vec3(0.6));
+      // Glossy, not mirror: the reflection softens away from the centre. A disc of taps at
+      // low mip levels, not one high mip, which would show the mip chain's coarse blocks.
+      float soft = smoothstep(0.3, 2.4, r);
+      float lod = mix(0.4, 1.6, soft);
+      float radius = mix(0.002, 0.022, soft);
+      vec2 uv = vUv.xy / vUv.w;
+      vec3 c = vec3(0.0);
+      for (int i = 0; i < 12; i++) {
+        float a = float(i) * 2.39996;
+        float d = sqrt((float(i) + 0.5) / 12.0) * radius;
+        // Clamp each tap: a specular highlight in the linear target would bloom into a glow.
+        c += min(textureLod(tDiffuse, uv + vec2(cos(a), sin(a)) * d, lod).rgb, vec3(0.6));
+      }
+      c /= 12.0;
       gl_FragColor = vec4(c * strength * fade, 1.0);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -102,14 +113,34 @@ function studioEnvironment(renderer: THREE.WebGLRenderer) {
     m.lookAt(0, 0, 0);
     env.add(m);
   };
-  panel(12, 5, 2.6, 0, 6.5, 1.5); // overhead softbox
+  // Overhead softbox, graded like a product photographer's: bright at the back, falling
+  // off toward the camera, so flat tops (a laptop's deck) catch a gradient, not a white sheet.
+  const grad = document.createElement('canvas');
+  grad.width = 4;
+  grad.height = 128;
+  const g = grad.getContext('2d')!;
+  const fill = g.createLinearGradient(0, 0, 0, 128);
+  fill.addColorStop(0, '#fff');
+  fill.addColorStop(0.45, '#9a9a9a');
+  fill.addColorStop(1, '#141414');
+  g.fillStyle = fill;
+  g.fillRect(0, 0, 4, 128);
+  const gradTex = new THREE.CanvasTexture(grad);
+  const top = new THREE.Mesh(
+    new THREE.PlaneGeometry(11, 6),
+    new THREE.MeshBasicMaterial({ map: gradTex, color: new THREE.Color(2.4, 2.4, 2.4), side: THREE.DoubleSide }),
+  );
+  top.position.set(0, 6.5, 0.5);
+  top.rotation.x = Math.PI / 2; // facing down; texture v runs back (bright) to front (dim)
+  env.add(top);
   panel(1.4, 8, 3.2, -7, 1.5, 2); // left strip
-  panel(1.4, 8, 2.2, 7, 1.5, -1.5); // right strip
+  panel(1.4, 8, 1.5, 7, 1.5, -1.5); // right strip
   panel(8, 2.2, 0.9, 0, 0.2, 9); // low front bounce card
   panel(3, 3, 1.4, -3, 2, -8); // kicker behind
   const pmrem = new THREE.PMREMGenerator(renderer);
   const tex = pmrem.fromScene(env, 0.02).texture;
   pmrem.dispose();
+  gradTex.dispose();
   env.traverse((o) => {
     const m = o as THREE.Mesh;
     if (m.isMesh) {
@@ -323,12 +354,15 @@ export class StudioSet {
 
     // Key: a big soft spot — its falloff paints the sweep like a real softbox.
     const key = new THREE.SpotLight('#ffffff', 3.3, 0, 0.62, 1, 0);
-    key.position.set(-4.5, 9.5, 7.5);
+    // From the side, not the front: its mirror angle off a flat deck stays away from the
+    // camera, so a laptop's top reads as brushed metal instead of a white sheet.
+    key.position.set(-8, 9, 2.5);
     key.target.position.set(0.4, 0.6, -1.2);
     const fill = new THREE.DirectionalLight('#ffffff', 0.55);
     fill.position.set(6, 2.5, 8);
-    const rim = new THREE.DirectionalLight('#ffffff', 1.9);
-    rim.position.set(4, 6, -8);
+    // High behind: it outlines edges without mirroring off flat tops into the lens.
+    const rim = new THREE.DirectionalLight('#ffffff', 1.7);
+    rim.position.set(3, 11, -7);
     const sky = new THREE.HemisphereLight('#ffffff', '#6b6b6b', 0.42);
     // A soft pool of light on the wall behind the device: separates the silhouette
     // from the paper, the way a background light does in a product shoot.

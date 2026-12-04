@@ -11,7 +11,9 @@ browser or from the command line, and your files never leave your device.
 ## What you get
 
 - **Four devices, modeled in code.** A laptop with real key caps and a hinge, a phone, a tablet and a browser window, in four finishes. Nothing to download or license.
-- **Eight camera moves.** Keynote, reveal, hero, turntable, flip, dive, float and duo, with light that drifts across the metal and a glint that crosses the screen.
+- **Eight camera moves.** Keynote, reveal, hero, turntable, flip, dive, float and duo. Each has one main move and one supporting move, eases like a camera on a slider, never bounces and never stops dead.
+- **Rendered like film.** Every exported frame averages 8 sub-frames: a 180° shutter smears fast edges, and a lens with real depth of field softens the backdrop while the screen stays crisp. Stills use 24. Pause the preview and it refines to the same quality.
+- **Kinetic titles.** Words rise one by one from a masked line, the subtitle follows, and the camera keeps moving underneath.
 - **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent, or any color you pick.
 - **Made to fit.** Titles wrap and shrink to fit the frame, and sit beside a phone in a landscape video instead of above it. A phone starts in 9:16. Zoom the camera in or out of any shot.
 - **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, GIF, or a PNG still.
@@ -84,6 +86,7 @@ alongside on most platforms, is only used for GIF and MOV output.
 | `--viewport` | Window size when recording a URL | `1440x900`, phone `390x844` |
 | `--no-scroll` | Record a URL without scrolling | |
 | `--browser` | Path to Chrome, Edge or Chromium | found automatically |
+| `--sharp` | Skip motion blur and depth of field. About 8x faster, for drafts | |
 | `--ffmpeg` | Encode with ffmpeg instead of the browser | |
 
 ## Make a video with an agent
@@ -101,14 +104,14 @@ it for one project instead, pass the folder: `npx mockreel skill .claude/skills`
 
 | Shot | What happens | Length |
 | --- | --- | --- |
-| `keynote` | The laptop settles onto the backdrop, the lid opens and the camera pushes in. | 6 s |
+| `keynote` | The laptop sits closed, the lid opens, the screen powers on and the camera rises to meet it. Titles turn in from the side. | 6 s |
 | `reveal` | The screen glows in the dark, the studio lights come up as the camera rises, then a glint crosses the glass. | 6 s |
-| `hero` | A three-quarter product shot with a slow parallax orbit. | 6 s |
+| `hero` | A three-quarter arc around the device with a shallow focus, like a hand-held product shot. | 6 s |
 | `turntable` | One full turn on the spot, easing in and out. | 6 s |
-| `flip` | Starts facing away, flips around, then pushes in. | 5 s |
+| `flip` | Winds up, flips around to face you, then settles while the camera pushes in. | 5 s |
 | `dive` | Flies into the screen until it fills the frame, ready to cut to your footage. | 5 s |
 | `float` | A weightless tilt with a slow drift, made for landing pages. | 6 s |
-| `duo` | Your main device with a phone sliding in front of it. | 6 s |
+| `duo` | Your main device with a phone gliding in beside it, never touching it. | 6 s |
 
 ## Performance
 

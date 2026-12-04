@@ -33,16 +33,18 @@ try {
   console.log(`out/mockreel-sample.mp4  ${size(sample)}`);
 
   // The README montage: five shots with hard cuts, as animated WebP (a GIF is 5x larger).
+  // libwebp_anim, not libwebp: the plain encoder leaves ghosts of earlier frames on flat backdrops.
+  // Rendered at 1080p with motion blur, then scaled down: text and edges stay crisp.
   const shots = [
     ['-p', 'reveal', '-b', 'black', '--duration', '4'],
-    ['-p', 'keynote', ...title, '--duration', '4'],
-    ['-p', 'duo', '-b', 'cobalt', '--duration', '3'],
-    ['-p', 'flip', '-d', 'phone', '-b', 'sand', '-f', 'midnight', '-t', 'Weekday on the go', '-s', 'Your week in your pocket', '--duration', '3'],
+    ['-p', 'keynote', ...title, '--duration', '4.5'],
+    ['-p', 'duo', '-b', 'cobalt', '--duration', '3.5'],
+    ['-p', 'hero', '-d', 'phone', '-a', '16:9', '-b', 'sand', '-f', 'midnight', '-t', 'Weekday on the go', '-s', 'Your week in your pocket', '--duration', '3.5'],
     ['-p', 'float', '-d', 'browser', '-b', 'fog', '--duration', '3'],
   ];
   const clips = shots.map((args, i) => {
     const f = join(tmp, `clip${i}.mp4`);
-    render(['demo', ...args, '--size', '960x540', '--fps', '30', '-o', f]);
+    render(['demo', ...args, '--size', '1920x1080', '--fps', '30', '-o', f]);
     return f;
   });
   const list = join(tmp, 'list.txt');
@@ -50,8 +52,8 @@ try {
   const hero = join(root, 'docs/hero.webp');
   execFileSync(
     ffmpeg,
-    ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-vf', 'fps=20,scale=880:-1:flags=lanczos',
-      '-c:v', 'libwebp', '-lossless', '0', '-q:v', '72', '-compression_level', '6', '-loop', '0', hero],
+    ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-vf', 'fps=25,scale=1000:-2:flags=lanczos',
+      '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', '86', '-compression_level', '6', '-preset', 'picture', '-loop', '0', hero],
     { stdio: 'inherit' },
   );
   console.log(`docs/hero.webp           ${size(hero)}`);

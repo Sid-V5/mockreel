@@ -1003,3 +1003,22 @@ kbd {
     animation-duration: 1ms !important;
   }
 }
+
+/* checkbox row */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--white);
+  cursor: pointer;
+}

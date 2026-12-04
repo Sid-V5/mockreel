@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
 import { Device, GLINT, makeDevice, type DeviceKind, type Finish } from './devices';
 import { DemoSource, type ScreenSource } from './media';
-import { easeOutCubic, range } from './motion';
+import { easeOutCubic, easeOutQuint, range } from './motion';
 import { getPreset, type Shot } from './presets';
 import { StudioSet } from './studio-set';
 
@@ -139,6 +140,115 @@ function fitBlock(c: Ctx2D, text: string, font: (c: Ctx2D, size: number) => void
   return { lines, size: s, lead: s * lead };
 }
 
+/** When the first title word starts to rise, and the delay between words. */
+const TITLE_START = 0.3;
+const WORD_STAGGER = 0.08;
+/** Lens aperture radius as a fraction of the focus distance. Small on purpose: at product distances a wide aperture blurs the UI on screen, which is what people came to see. */
+const APERTURE = 0.0022;
+/** Samples a paused preview refines to. */
+export const REFINE_SAMPLES = 16;
+
+/**
+ * Sample i of the cinematic sequence: shutter offset in [-0.5, 0.5] of the open shutter,
+ * and a point on the unit aperture disc. An R3 low-discrepancy sequence, so any prefix is
+ * evenly spread (a paused preview converges smoothly). Sample 0 is the sharp centre.
+ */
+function lensSample(i: number, out: [number, number, number]) {
+  if (i === 0) {
+    out[0] = out[1] = out[2] = 0;
+    return out;
+  }
+  const f = (x: number) => x - Math.floor(x);
+  const u = f(0.5 + i * 0.8191725134);
+  const v = f(0.5 + i * 0.6710436067);
+  const w = f(0.5 + i * 0.5497004779);
+  const r = Math.sqrt(v);
+  out[0] = u - 0.5;
+  out[1] = r * Math.cos(w * Math.PI * 2);
+  out[2] = r * Math.sin(w * Math.PI * 2);
+  return out;
+}
+
+const ACC_VERT = `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+/** The averaging pipeline: each sample is copied off the canvas and summed in half float. */
+class Accumulator {
+  sum: THREE.WebGLRenderTarget;
+  frame: THREE.FramebufferTexture;
+  private quad = new FullScreenQuad();
+  private add = new THREE.ShaderMaterial({
+    uniforms: { map: { value: null } },
+    vertexShader: ACC_VERT,
+    fragmentShader: `uniform sampler2D map; varying vec2 vUv; void main() { gl_FragColor = texture2D(map, vUv); }`,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneFactor,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  private out = new THREE.ShaderMaterial({
+    uniforms: { map: { value: null }, scale: { value: 1 } },
+    vertexShader: ACC_VERT,
+    fragmentShader: `uniform sampler2D map; uniform float scale; varying vec2 vUv; void main() { gl_FragColor = texture2D(map, vUv) * scale; }`,
+    blending: THREE.NoBlending,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  count = 0;
+
+  constructor(width: number, height: number) {
+    this.sum = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, depthBuffer: false });
+    this.frame = new THREE.FramebufferTexture(width, height);
+  }
+
+  fits(width: number, height: number) {
+    return this.frame.image.width === width && this.frame.image.height === height;
+  }
+
+  /** Add what's on the canvas now. */
+  push(renderer: THREE.WebGLRenderer) {
+    renderer.copyFramebufferToTexture(this.frame);
+    const prev = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.sum);
+    if (this.count === 0) {
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, false, false);
+    }
+    this.add.uniforms.map.value = this.frame;
+    this.quad.material = this.add;
+    const autoClear = renderer.autoClear;
+    renderer.autoClear = false; // render() would clear the sum before every add
+    this.quad.render(renderer);
+    renderer.autoClear = autoClear;
+    renderer.setRenderTarget(prev);
+    this.count++;
+  }
+
+  /** Draw the average onto the canvas. */
+  show(renderer: THREE.WebGLRenderer) {
+    this.out.uniforms.map.value = this.sum.texture;
+    this.out.uniforms.scale.value = 1 / Math.max(1, this.count);
+    this.quad.material = this.out;
+    renderer.setRenderTarget(null);
+    this.quad.render(renderer);
+  }
+
+  dispose() {
+    this.sum.dispose();
+    this.frame.dispose();
+    this.add.dispose();
+    this.out.dispose();
+    this.quad.dispose();
+  }
+}
+
+const _lens: [number, number, number] = [0, 0, 0];
+const _v = new THREE.Vector3();
+
 export interface StageOptions {
   /** Thumbnail renderer: smaller shadow buffers. */
   lite?: boolean;
@@ -171,6 +281,12 @@ export class Stage {
   private text: TextLayout | null = null;
   /** Width / height of the part of the frame the device should fill (excludes a side title). */
   private fitAspect = 16 / 9;
+  /** Sub-frames per exported frame: motion blur and depth of field. 1 renders sharp. */
+  samples = 1;
+  /** The frame rate the shutter is timed to: a 180° shutter stays open half a frame. */
+  shutterFps = 60;
+  private acc: Accumulator | null = null;
+  private refineKey = '';
   private width = 2;
   private height = 2;
   private cssWidth = 0;
@@ -228,6 +344,8 @@ export class Stage {
     this.shotObj = {
       t: 0,
       p: 0,
+      focus: new THREE.Vector3(),
+      aperture: 1,
       exposure: 1,
       glint: -1,
       duration: 1,
@@ -250,6 +368,7 @@ export class Stage {
           target.z + dist * Math.cos(a) * Math.cos(e),
         );
         cam.lookAt(target);
+        this.focus.copy(target);
       },
     };
 
@@ -424,6 +543,7 @@ export class Stage {
     s.p = Math.min(1, Math.max(0, t / this.cfg.duration));
     s.exposure = 1;
     s.glint = -1;
+    s.aperture = 1;
     getPreset(this.cfg.preset).apply(s);
     this.renderer.toneMappingExposure = s.exposure;
     GLINT.value = s.glint > 0 && s.glint < 1 ? -0.3 + s.glint * 1.6 : -9;
@@ -440,21 +560,98 @@ export class Stage {
     this.drawOverlay(t);
   }
 
+  /**
+   * One sub-frame of the cinematic render: the scene a fraction of a frame from t (motion
+   * blur), seen from a point on the lens aperture (depth of field). Moving the camera
+   * across the aperture while shearing the frustum keeps the focus plane fixed, the way
+   * a real lens does: everything nearer or farther smears into a soft disc.
+   */
+  private drawSample(t: number, i: number) {
+    const [dt, ax, ay] = lensSample(i, _lens);
+    this.pose(t + dt * (0.5 / this.shutterFps));
+    const cam = this.camera;
+    const s = this.shotObj;
+    cam.updateMatrixWorld();
+    const depth = -_v.copy(s.focus).applyMatrix4(cam.matrixWorldInverse).z;
+    const radius = APERTURE * depth * s.aperture;
+    if (radius > 1e-5 && depth > 0.01 && (ax || ay)) {
+      const dx = ax * radius;
+      const dy = ay * radius;
+      cam.position.addScaledVector(_v.setFromMatrixColumn(cam.matrixWorld, 0), dx);
+      cam.position.addScaledVector(_v.setFromMatrixColumn(cam.matrixWorld, 1), dy);
+      cam.updateMatrixWorld();
+      const e = cam.projectionMatrix.elements;
+      e[8] -= (e[0] * dx) / depth;
+      e[9] -= (e[5] * dy) / depth;
+      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    }
+    this.set.update(this.renderer);
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.scene, cam);
+  }
+
+  private accumulator() {
+    const { width, height } = this;
+    if (!this.acc || !this.acc.fits(width, height)) {
+      this.acc?.dispose();
+      this.acc = new Accumulator(width, height);
+    }
+    return this.acc;
+  }
+
+  /** Render the finished frame at t with `samples` sub-frames averaged. */
+  private drawCinematic(t: number, samples: number) {
+    const acc = this.accumulator();
+    acc.count = 0;
+    for (let i = 0; i < samples; i++) {
+      this.drawSample(t, i);
+      acc.push(this.renderer);
+    }
+    acc.show(this.renderer);
+    this.drawOverlay(t);
+    this.refineKey = '';
+  }
+
+  /**
+   * Progressive refinement for a paused preview: each call adds one sub-frame and shows
+   * the average so far, converging on exactly what export renders. Returns true when done.
+   * `key` names everything that would change the picture; a new key starts over.
+   */
+  refine(t: number, key: string, samples = REFINE_SAMPLES): boolean {
+    const acc = this.accumulator();
+    const full = `${key}|${t}|${this.width}x${this.height}`;
+    if (full !== this.refineKey) {
+      this.refineKey = full;
+      acc.count = 0;
+    }
+    if (acc.count >= samples) return true;
+    this.source.tick?.(t);
+    if (this.usesMobileDemo()) this.mobileDemo!.tick(t);
+    this.drawSample(t, acc.count);
+    acc.push(this.renderer);
+    acc.show(this.renderer);
+    this.drawOverlay(t);
+    return acc.count >= samples;
+  }
+
   /** Fast path for live preview. */
   renderLive(t: number) {
     this.source.tick?.(t);
     if (this.usesMobileDemo()) this.mobileDemo!.tick(t);
+    this.refineKey = '';
     this.draw(t);
   }
 
   /** Exact path for export: waits until the media shows precisely time t. */
-  async renderExact(t: number) {
+  async renderExact(t: number, samples = this.samples) {
     await this.source.seek(t);
     if (this.usesMobileDemo()) this.mobileDemo!.seek(t);
-    this.draw(t);
+    if (samples > 1) this.drawCinematic(t, samples);
+    else this.draw(t);
   }
 
   async beginExport(fps: number, duration: number) {
+    this.shutterFps = fps;
     const total = Math.max(1, Math.round(duration * fps));
     const times = Array.from({ length: total }, (_, i) => i / fps);
     await this.source.beginExport?.(times);
@@ -535,10 +732,14 @@ export class Stage {
 
   private drawOverlay(t: number) {
     const text = this.layoutText();
-    const k = easeOutCubic(range(t, 0.35, 1.25));
-    const k2 = easeOutCubic(range(t, 0.55, 1.45));
-    const key = text ? `${this.textKey}\n${this.cfg.background}\n${k.toFixed(3)}\n${k2.toFixed(3)}` : '';
-    if (key === this.overlayKey) return; // static titles cost nothing per frame
+    // Words rise out of a mask one after another; the subtitle follows the last word.
+    const words = text?.title ? text.title.lines.reduce((n, l) => n + l.split(' ').length, 0) : 0;
+    const subStart = TITLE_START + words * WORD_STAGGER + 0.2;
+    const done = t >= subStart + 0.9;
+    const key = text ? `${this.textKey}
+${this.cfg.background}
+${done ? 'done' : t.toFixed(4)}` : '';
+    if (key === this.overlayKey) return; // settled titles cost nothing per frame
     this.overlayKey = key;
     const o = this.overlay;
     this.titled = !!key;
@@ -559,21 +760,41 @@ export class Stage {
     }
     const light = getBackdrop(this.cfg.background).light;
     ctx.save();
-    ctx.textAlign = text.beside ? 'left' : 'center';
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = light ? '#151515' : '#f4f4f4';
     if (text.title) {
       const b = text.title;
-      ctx.globalAlpha = k;
       setTitleFont(ctx, b.size);
-      const dy = (1 - k) * h * 0.02;
-      b.lines.forEach((line, i) => ctx.fillText(line, text.x, text.titleY + i * b.lead + dy));
+      const space = ctx.measureText(' ').width;
+      let n = 0;
+      b.lines.forEach((line, i) => {
+        const y = text.titleY + i * b.lead;
+        let x = text.beside ? text.x : text.x - ctx.measureText(line).width / 2;
+        ctx.save();
+        // The mask: a band around this line, so each word slides up from below its baseline.
+        ctx.beginPath();
+        ctx.rect(0, y - b.size * 1.05, w, b.size * 1.33);
+        ctx.clip();
+        for (const word of line.split(' ')) {
+          const k = easeOutQuint(range(t, TITLE_START + n * WORD_STAGGER, TITLE_START + n * WORD_STAGGER + 0.95));
+          n++;
+          if (k > 0) {
+            ctx.globalAlpha = Math.min(1, k * 1.6);
+            ctx.fillText(word, x, y + (1 - k) * b.size * 0.9);
+          }
+          x += ctx.measureText(word).width + space;
+        }
+        ctx.restore();
+      });
     }
     if (text.sub) {
       const b = text.sub;
-      ctx.globalAlpha = k2 * 0.74;
+      const k = easeOutCubic(range(t, text.title ? subStart : TITLE_START, (text.title ? subStart : TITLE_START) + 0.9));
+      ctx.globalAlpha = k * 0.74;
+      ctx.textAlign = text.beside ? 'left' : 'center';
       setSubFont(ctx, b.size);
-      const dy = (1 - k2) * h * 0.016;
+      const dy = (1 - k) * b.size * 0.7;
       b.lines.forEach((line, i) => ctx.fillText(line, text.x, text.subY + i * b.lead + dy));
     }
     ctx.restore();
@@ -597,6 +818,7 @@ export class Stage {
     this.demo.dispose();
     this.mobileDemo?.dispose();
     this.set.dispose();
+    this.acc?.dispose();
     this.renderer.dispose();
   }
 }

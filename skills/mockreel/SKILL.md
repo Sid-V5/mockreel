@@ -81,6 +81,6 @@ All flags: `npx mockreel --help`.
   own words or the app's tagline; never invent product claims.
 - For a file input with the browser device, set `--address` to the product's domain.
 - If the page needs a login, ask for a recording or a screenshot of the logged-in state.
-- For quick drafts use `-q 720p --fps 30`.
+- For quick drafts use `-q 720p --fps 30 --sharp`. Final renders keep motion blur and depth of field (the default), which costs about 8x the render time.
 - With a file or the demo as input, the same flags always give the same frames, so
   stills are a reliable preview of the video.
