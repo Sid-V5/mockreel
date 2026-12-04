@@ -26,7 +26,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci --omit=optional
+      # Scripts off: the ffmpeg download is only for the CLI. Optional deps stay: they carry the bundler binary.
+      - run: npm ci --ignore-scripts
       - run: npm run typecheck
       - run: npm run build
       - uses: actions/configure-pages@v5
