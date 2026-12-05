@@ -33,6 +33,8 @@ browser or from the command line, and your files never leave your device.
 3. Pick a device, a shot and a backdrop. Add a title if you want one.
 4. Press Export, or <kbd>Ctrl</kbd> <kbd>E</kbd>.
 
+Choose **Add scene** to copy the current scene, then change its recording, shot or backdrop. Drag scenes into order or press <kbd>Alt</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, choose **Cut** or **Dip** under Format, and export up to eight scenes as one video.
+
 | Action | Keys |
 | --- | --- |
 | Play or pause | <kbd>Space</kbd> |

@@ -456,9 +456,13 @@ export class Stage {
     this.overlayKey = REDRAW;
   }
 
-  setSource(src: ScreenSource | null) {
+  setSource(src: ScreenSource | null, release?: (source: ScreenSource) => void) {
     const next = src ?? this.demo;
-    if (this.source !== this.demo && this.source !== next) this.source.dispose();
+    if (this.source !== this.demo && this.source !== next) {
+      this.source.onUpdate = undefined;
+      if (release) release(this.source);
+      else this.source.dispose();
+    }
     this.source = next;
     this.source.onUpdate = () => this.onInvalidate?.();
     // Every built device, on stage or not, so none keeps the old media alive.
@@ -474,15 +478,15 @@ export class Stage {
     }
   }
 
-  private deviceFor(kind: DeviceKind): Device {
-    const key = `${kind}|${this.cfg.finish}|${kind === 'browser' ? this.cfg.url : ''}`;
+  private deviceFor(kind: DeviceKind, finish = this.cfg.finish, url = this.cfg.url): Device {
+    const key = `${kind}|${finish}|${kind === 'browser' ? url : ''}`;
     let d = this.built.get(key);
     if (d) {
       this.built.delete(key);
     } else {
       // Materials pick up the environment at construction; each Stage owns its own GL context.
       Device.env = this.set.environment;
-      d = makeDevice(kind, this.cfg.finish, this.cfg.url);
+      d = makeDevice(kind, finish, url);
       this.assignMedia(d);
     }
     this.built.set(key, d);
@@ -505,18 +509,34 @@ export class Stage {
   }
 
   /** Build and compile devices ahead of time, so switching to them later doesn't stall. */
-  async prewarm(kinds: DeviceKind[]) {
+  async prewarm(kinds: DeviceKind[], finish = this.cfg.finish, url = this.cfg.url) {
     for (const k of kinds) {
-      const d = this.deviceFor(k);
+      const d = this.deviceFor(k, finish, url);
       if (this.devices.includes(d)) continue;
       await this.renderer.compileAsync(d, this.camera, this.scene);
       await this.set.compileReflection(this.renderer, d, this.camera);
       // Its geometry may need a depth-pass variant the current cast didn't.
+      // A cut can select this device while its shaders are compiling.
+      if (this.devices.includes(d) || d.parent) continue;
       this.scene.add(d);
       const shadows = this.set.shadows.compile(this.renderer, this.scene);
       this.scene.remove(d);
       await shadows;
     }
+  }
+
+  /** Upload the first screen texture during lookahead so the cut only binds it. */
+  prewarmSource(source: ScreenSource | null, kinds: DeviceKind[] = []) {
+    if (source) {
+      this.renderer.initTexture(source.texture);
+      return;
+    }
+    if (this.source !== this.demo) {
+      this.demo.seek(0);
+      this.mobileDemo?.seek(0);
+    }
+    this.renderer.initTexture(this.demo.texture);
+    if (kinds.includes('phone') && this.mobileDemo) this.renderer.initTexture(this.mobileDemo.texture);
   }
 
   private usesMobileDemo() {

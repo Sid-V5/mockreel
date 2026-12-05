@@ -134,6 +134,15 @@ async function encodeVideo(
 const frameCount = (duration: number, fps: number) => Math.max(1, Math.round(duration * fps));
 const DIP_FRAMES = 8;
 
+/** Negative values fade in from the previous paper, positive values fade out to this one. */
+export function reelDip(frame: number, count: number, incoming: boolean, outgoing: boolean) {
+  const fadeIn = incoming ? Math.min(DIP_FRAMES, outgoing ? Math.ceil(count / 2) : count) : 0;
+  const fadeOut = outgoing ? Math.min(DIP_FRAMES, count - fadeIn) : 0;
+  if (frame < fadeIn) return frame / fadeIn - 1;
+  if (frame >= count - fadeOut) return 1 - (count - 1 - frame) / fadeOut;
+  return 0;
+}
+
 function checkAbort(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
 }
@@ -154,9 +163,6 @@ function frameRenderer(stage: Stage, ctx: CanvasRenderingContext2D, alpha: boole
   let lastYield = performance.now();
   return async (duration: number, total: number, offset = 0, dipIn?: string | null, dipOut?: string | null) => {
     const count = frameCount(duration, fps);
-    // Short scenes split their available frames between the two fades.
-    const fadeIn = dipIn === undefined ? 0 : Math.min(DIP_FRAMES, dipOut === undefined ? count : Math.ceil(count / 2));
-    const fadeOut = dipOut === undefined ? 0 : Math.min(DIP_FRAMES, count - fadeIn);
     checkAbort(signal);
     try {
       await stage.beginExport(fps, duration);
@@ -173,8 +179,8 @@ function frameRenderer(stage: Stage, ctx: CanvasRenderingContext2D, alpha: boole
           ctx.fillRect(0, 0, width, height);
         }
         stage.composite(ctx);
-        if (dipIn !== undefined && i < fadeIn) applyDip(ctx, alpha, dipIn, 1 - i / fadeIn);
-        if (dipOut !== undefined && i >= count - fadeOut) applyDip(ctx, alpha, dipOut, 1 - (count - 1 - i) / fadeOut);
+        const dip = reelDip(i, count, dipIn !== undefined, dipOut !== undefined);
+        if (dip) applyDip(ctx, alpha, (dip < 0 ? dipIn : dipOut)!, Math.abs(dip));
         await writeFrame((offset + i) / fps, 1 / fps);
         onProgress?.(offset + i + 1, total);
       }
@@ -231,11 +237,13 @@ export function exportReel(stage: Stage, scenes: readonly ReelScene[], opts: Ree
 }
 
 /** The frame at time t as a PNG (keeps transparency). */
-export async function exportPng(stage: Stage, t: number, width: number, height: number, samples = stage.samples): Promise<Blob> {
+export async function exportPng(stage: Stage, t: number, width: number, height: number, samples = stage.samples, dip?: { color: string | null; amount: number }): Promise<Blob> {
   await stage.renderExact(t, samples);
   const comp = document.createElement('canvas');
   comp.width = width;
   comp.height = height;
-  stage.composite(comp.getContext('2d')!);
+  const ctx = comp.getContext('2d')!;
+  stage.composite(ctx);
+  if (dip) applyDip(ctx, true, dip.color, dip.amount);
   return new Promise((res, rej) => comp.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode the PNG.'))), 'image/png'));
 }

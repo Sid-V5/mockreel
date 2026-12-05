@@ -15,8 +15,9 @@ import { REPO_URL } from './config';
 import { focusTuple, normalizeFocus } from '../cli/focus.mjs';
 import { BACKDROPS, getBackdrop, isCustomColor } from './engine/backdrops';
 import { FINISH_LIST, type DeviceKind, type Finish } from './engine/devices';
-import { canExportInBrowser, exportPng, exportVideo, supportsVideo } from './engine/exporter';
-import { ImageSource, VideoSource, type ScreenSource } from './engine/media';
+import { canExportInBrowser, exportPng, exportReel, exportVideo, reelDip, supportsVideo, type ExportOptions, type ReelTransition } from './engine/exporter';
+import { ImageSource, type ScreenSource } from './engine/media';
+import { Lookahead, openMedia, type SceneMedia } from './studio-media';
 import { PRESETS, getPreset } from './engine/presets';
 import { DEFAULT_CONFIG, MAX_ZOOM, MIN_ZOOM, Stage, TITLE_LAYOUTS, type StageConfig, type TitleLayout } from './engine/stage';
 
@@ -30,6 +31,15 @@ interface State extends StageConfig {
   fps: Rate;
   /** Motion blur and depth of field on export (and on a paused preview). */
   blur: boolean;
+}
+
+type SceneSettings = Omit<StageConfig, 'layout' | 'zoom'>;
+interface Scene {
+  settings: SceneSettings;
+  media: SceneMedia | null;
+  lengthTouched: boolean;
+  start: number;
+  thumb: HTMLCanvasElement;
 }
 
 const ASPECTS: Record<Aspect, [number, number]> = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
@@ -127,7 +137,7 @@ function outputSize(s: Pick<State, 'aspect' | 'res'>) {
   return a >= b ? { width: even((s.res * a) / b), height: s.res } : { width: s.res, height: even((s.res * b) / a) };
 }
 
-const stageConfig = (s: State): StageConfig => ({
+const sceneSettings = (s: StageConfig): SceneSettings => ({
   preset: s.preset,
   device: s.device,
   finish: s.finish,
@@ -136,10 +146,18 @@ const stageConfig = (s: State): StageConfig => ({
   subtitle: s.subtitle,
   url: s.url,
   duration: s.duration,
-  layout: s.layout,
-  zoom: s.zoom,
   focus: s.focus,
 });
+
+const stageConfig = (s: State): StageConfig => ({ ...sceneSettings(s), layout: s.layout, zoom: s.zoom });
+
+function makeScene(settings: SceneSettings): Scene {
+  const thumb = document.createElement('canvas');
+  thumb.width = 112;
+  thumb.height = 64;
+  thumb.setAttribute('aria-hidden', 'true');
+  return { settings, lengthTouched: settings.duration !== getPreset(settings.preset).duration, media: null, start: 0, thumb };
+}
 
 function imageSize(img: CanvasImageSource): [number, number] {
   if (img instanceof HTMLImageElement) return [img.naturalWidth, img.naturalHeight];
@@ -157,23 +175,14 @@ function drawCover(ctx: CanvasRenderingContext2D, img: CanvasImageSource, w: num
 }
 
 /** A small still copy of a source, so the thumbnail Stage never shares live media. */
-function stillOf(src: ScreenSource): ImageSource {
+function posterOf(src: ScreenSource) {
   const [w, h] = imageSize(src.image);
   const k = Math.min(1, 1280 / Math.max(w, h, 1));
   const c = document.createElement('canvas');
   c.width = Math.max(2, Math.round(w * k));
   c.height = Math.max(2, Math.round(h * k));
   c.getContext('2d')!.drawImage(src.image, 0, 0, c.width, c.height);
-  return new ImageSource(c);
-}
-
-async function loadImage(file: Blob) {
-  const url = URL.createObjectURL(file);
-  try {
-    return await ImageSource.fromUrl(url);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return c;
 }
 
 function download(blob: Blob, name: string) {
@@ -195,8 +204,7 @@ async function fontsReady() {
   await Promise.race([document.fonts.load('600 16px "Archivo Variable"'), new Promise((r) => setTimeout(r, 1500))]).catch(() => {});
 }
 
-function readHash(report: (message: string) => void): Partial<State> {
-  const q = new URLSearchParams(location.hash.slice(1));
+function readHash(q: URLSearchParams, report: (message: string) => void): Partial<State> {
   const s: Partial<State> = {};
   const shot = q.get('shot');
   if (shot && PRESETS.some((p) => p.id === shot)) s.preset = shot;
@@ -237,6 +245,21 @@ function readHash(report: (message: string) => void): Partial<State> {
   return s;
 }
 
+function sceneParams(scene: Scene) {
+  const s = scene.settings;
+  const q = new URLSearchParams();
+  if (s.preset !== DEFAULTS.preset) q.set('shot', s.preset);
+  if (s.device !== DEFAULTS.device) q.set('device', s.device);
+  if (s.finish !== DEFAULTS.finish) q.set('finish', s.finish);
+  if (s.background !== DEFAULTS.background) q.set('bg', s.background);
+  if (s.title) q.set('title', s.title);
+  if (s.subtitle) q.set('sub', s.subtitle);
+  if (s.url !== DEFAULTS.url) q.set('url', s.url);
+  if (s.duration !== getPreset(s.preset).duration) q.set('len', String(s.duration));
+  for (const z of s.focus) q.append('focus', [z.at, z.x, z.y, z.scale, z.hold].join(','));
+  return q;
+}
+
 // ---------------------------------------------------------------- radio groups
 
 const radios = (group: HTMLElement) => group.querySelectorAll<HTMLElement>('[role="radio"]');
@@ -260,6 +283,7 @@ function onRadio(group: HTMLElement, select: (value: string) => void) {
     if (b?.dataset.value) select(b.dataset.value);
   });
   group.addEventListener('keydown', (e) => {
+    if (e.altKey) return;
     const items = [...radios(group)];
     const i = items.indexOf(document.activeElement as HTMLElement);
     if (i < 0) return;
@@ -469,6 +493,7 @@ const SHORTCUTS: [string, string][] = [
   ['Step one frame', '← →'],
   ['Step one second', 'Shift ← →'],
   ['Jump to start or end', 'Home End'],
+  ['Move selected scene', 'Alt ← →'],
   ['Pick a shot', `1–${PRESETS.length}`],
   ['Choose a file', `${MOD} O`],
   ['Export video', `${MOD} E`],
@@ -494,13 +519,22 @@ function template() {
     <div class="frame" data-ref="frame">
       <canvas data-ref="gl" role="img" aria-label="Video preview. Click to play or pause."></canvas>
       <canvas data-ref="overlay" aria-hidden="true"></canvas>
+      <div class="dip" data-ref="dip" hidden aria-hidden="true"></div>
       <p class="frame-msg" data-ref="msg" hidden></p>
     </div>
-    <p class="caption" data-ref="caption"></p>
+    <div class="caption-row"><p class="caption" data-ref="caption"></p>
+      <button type="button" class="btn quiet add-single" data-ref="singleAdd">+ Add scene</button>
+    </div>
     <p class="stats" data-ref="stats" hidden></p>
     <div class="drop-veil" aria-hidden="true"><p>Drop to put it on the screen</p></div>
   </section>
   <section class="shots" aria-label="Shots">
+    <div class="scene-strip" data-ref="strip" hidden>
+      <div class="scene-list" role="radiogroup" aria-label="Scenes" data-ref="scenes"></div>
+      <button type="button" class="btn quiet" data-ref="add">+ Add scene</button>
+      <button type="button" class="icon-btn" data-ref="duplicate" aria-label="Duplicate selected scene" data-tip="Duplicate selected scene"><svg viewBox="0 0 16 16" ${STROKE} aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10 3H4a1 1 0 0 0-1 1v6"/></svg></button>
+      <button type="button" class="icon-btn" data-ref="remove" aria-label="Delete selected scene" data-tip="Delete selected scene"><svg viewBox="0 0 16 16" ${STROKE} aria-hidden="true"><path d="M2.5 4.5h11M6 4V2.5h4V4m-6 2 .6 7h6.8l.6-7"/></svg></button>
+    </div>
     <div class="shot-list" role="radiogroup" aria-label="Shot" data-ref="shots">
       ${PRESETS.map((p, i) => radio(p.id, `<canvas width="${THUMB_W}" height="${THUMB_H}" aria-hidden="true"></canvas><span>${esc(p.name)}</span>`, `class="shot" data-tip="${esc(p.blurb)}" data-kbd="${i + 1}"`)).join('')}
     </div>
@@ -589,6 +623,12 @@ function template() {
       </div>
       <div class="label spaced">Length <span class="value" data-ref="lenValue"></span></div>
       <input type="range" data-ref="len" min="${MIN_LEN}" max="${MAX_LEN}" step="0.5" aria-label="Length in seconds">
+      <div data-ref="transitionField" hidden>
+        <div class="label spaced">Transition</div>
+        <div class="seg" role="radiogroup" aria-label="Transition" data-ref="transition" style="--n:2">
+          <span class="seg-ind" aria-hidden="true"></span>${radio('cut', 'Cut')}${radio('dip', 'Dip')}
+        </div>
+      </div>
       <label class="check spaced"><input type="checkbox" data-ref="blur"><span>Motion blur and depth of field</span></label>
       <p class="hint">Like a film camera: moving edges smear and the backdrop falls out of focus. Pause the preview to see it.</p>
       <p class="hint" data-ref="formatHint" hidden></p>
@@ -623,6 +663,15 @@ function refs(root: HTMLElement) {
     msg: get('msg'),
     caption: get('caption'),
     stats: get('stats'),
+    dip: get('dip'),
+    scenes: get('scenes'),
+    strip: get('strip'),
+    singleAdd: get<HTMLButtonElement>('singleAdd'),
+    add: get<HTMLButtonElement>('add'),
+    duplicate: get<HTMLButtonElement>('duplicate'),
+    remove: get<HTMLButtonElement>('remove'),
+    transition: get('transition'),
+    transitionField: get('transitionField'),
     shots: get('shots'),
     play: get<HTMLButtonElement>('play'),
     now: get('now'),
@@ -675,13 +724,33 @@ export async function mountStudio(root: HTMLElement) {
   root.innerHTML = template();
   const $ = refs(root);
   const toast = toaster($.toasts);
-  const state: State = { ...DEFAULTS, ...readHash((message) => toast(message, 'error')) };
+  const params = new URLSearchParams(location.hash.slice(1));
+  const report = (message: string) => toast(message, 'error');
+  const first = readHash(params, report);
+  if (params.has('s')) first.duration ??= getPreset(first.preset ?? DEFAULTS.preset).duration;
+  const state: State = { ...DEFAULTS, ...first };
+  const scenes = [makeScene(sceneSettings(state))];
+  const prior = sceneParams(scenes[0]);
+  for (const delta of params.getAll('s').slice(0, 7)) {
+    const changes = new URLSearchParams(delta);
+    for (const key of changes.getAll('-')) prior.delete(key);
+    changes.delete('-');
+    for (const key of new Set(changes.keys())) {
+      prior.delete(key);
+      for (const value of changes.getAll(key)) prior.append(key, value);
+    }
+    const settings = readHash(prior, report);
+    settings.duration ??= getPreset(settings.preset ?? DEFAULTS.preset).duration;
+    scenes.push(makeScene(sceneSettings({ ...DEFAULTS, ...settings })));
+  }
+  let active = 0;
+  let scene = scenes[0];
+  let transition: ReelTransition = params.get('tr') === 'd' ? 'dip' : 'cut';
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let lengthTouched = state.duration !== getPreset(state.preset).duration;
-  let aspectTouched = new URLSearchParams(location.hash.slice(1)).has('ar');
+  let aspectTouched = params.has('ar');
   if (!aspectTouched) state.aspect = aspectFor(state.device);
 
-  // Text fields get their value once; while typing, the DOM leads and state follows.
+  // Seed text on selection only so inspector updates preserve the typing caret.
   $.title.value = state.title;
   $.subtitle.value = state.subtitle;
   $.url.value = state.url;
@@ -700,7 +769,7 @@ export async function mountStudio(root: HTMLElement) {
     stage = new Stage($.gl, $.overlay);
   } catch {
     showMessage('Mockreel needs WebGL 2. Turn on hardware acceleration in your browser settings, or use the command-line tool.');
-    for (const b of [$.exportBtn, $.png, $.play, $.choose]) b.disabled = true;
+    for (const b of [$.exportBtn, $.png, $.play, $.choose, $.singleAdd]) b.disabled = true;
     return;
   }
   stage.configure(stageConfig(state));
@@ -724,11 +793,16 @@ export async function mountStudio(root: HTMLElement) {
   let availW = 0;
   let availH = 0;
   let shownFrame = -1;
-  let media: { name: string; src: ScreenSource } | null = null;
+  const lookahead = new Lookahead();
+  let attached: SceneMedia | null = null;
+  let attachedScene: Scene | null = null;
+  let loading = false;
+  let reelDuration = state.duration;
+  let revision = 0;
   let mediaToken = 0;
   let formatProblem = '';
 
-  const totalFrames = () => Math.max(1, Math.round(state.duration * state.fps));
+  const totalFrames = () => Math.max(1, Math.round(reelDuration * state.fps));
 
   const hud = {
     on: false,
@@ -771,15 +845,16 @@ export async function mountStudio(root: HTMLElement) {
     raf = 0;
     if (exporting || !warmed) return;
     if (playing) {
-      if (lastNow) {
+      // A cold seek can outrun lookahead. Hold the clock until its first frame is ready.
+      if (lastNow && !loading) {
         t += Math.min(0.1, (now - lastNow) / 1000);
-        if (t >= state.duration) t %= state.duration;
+        if (t >= state.duration) locate((scene.start + t) % reelDuration);
       }
       lastNow = now;
       dirty = true;
-      raf = requestAnimationFrame(loop);
+      if (!raf) raf = requestAnimationFrame(loop);
     }
-    if (!visible) return;
+    if (!visible || loading) return;
     if (!dirty) {
       // Paused: refine toward the exported look, one sub-frame per display frame, once
       // scrubbing has settled. Converges in REFINE_SAMPLES frames, then goes idle.
@@ -788,7 +863,7 @@ export async function mountStudio(root: HTMLElement) {
         raf = requestAnimationFrame(loop);
         return;
       }
-      if (!stage.refine(t, `${JSON.stringify(stage.config)}|${mediaToken}`)) raf = requestAnimationFrame(loop);
+      if (!stage.refine(t, String(revision))) raf = requestAnimationFrame(loop);
       return;
     }
     dirty = false;
@@ -815,11 +890,12 @@ export async function mountStudio(root: HTMLElement) {
     playing = on;
     lastNow = 0;
     if (on) {
-      stage.media.play?.();
+      if (!loading) stage.media.play?.();
     } else {
       stage.media.pause?.();
+      lookahead.releasePaused();
       // Rest on a whole frame, so what you see is exactly what a PNG or the export shows.
-      t = Math.min(totalFrames() - 1, Math.round(t * state.fps)) / state.fps;
+      t = Math.min(Math.round(state.duration * state.fps) - 1, Math.round(t * state.fps)) / state.fps;
       hud.idle();
     }
     $.play.innerHTML = on ? ICON.pause : ICON.play;
@@ -831,16 +907,17 @@ export async function mountStudio(root: HTMLElement) {
 
   function seekFrame(f: number) {
     if (placingAt !== null) setPlacement(null);
-    t = clamp(Math.round(f), 0, totalFrames() - 1) / state.fps;
+    locate(clamp(Math.round(f), 0, totalFrames() - 1) / state.fps);
     lastNow = 0;
     requestRender();
   }
 
   function syncTime() {
     const max = totalFrames() - 1;
-    const f = Math.min(max, Math.floor(t * state.fps + 1e-6));
+    const f = Math.min(max, Math.floor((scene.start + t) * state.fps + 1e-6));
     if (f === shownFrame) return;
     shownFrame = f;
+    syncDip(f - Math.round(scene.start * state.fps));
     $.scrub.value = String(f);
     $.scrub.style.setProperty('--p', `${max ? (f / max) * 100 : 0}%`);
     $.now.textContent = fmtTime(f / state.fps);
@@ -848,9 +925,14 @@ export async function mountStudio(root: HTMLElement) {
   }
 
   function syncTimeline() {
+    reelDuration = 0;
+    for (const item of scenes) {
+      item.start = reelDuration;
+      reelDuration += item.settings.duration;
+    }
     $.scrub.max = String(totalFrames() - 1);
-    $.total.textContent = fmtTime(state.duration);
-    t = Math.min(t, (totalFrames() - 1) / state.fps);
+    $.total.textContent = fmtTime(reelDuration);
+    t = Math.min(t, state.duration - 1 / state.fps);
     shownFrame = -1;
     drawTicks();
   }
@@ -939,7 +1021,7 @@ export async function mountStudio(root: HTMLElement) {
     ctx.clearRect(0, 0, scrubW, h);
     const max = totalFrames() - 1;
     const inset = 1.5; // half the playhead's width
-    for (let half = 0; half <= state.duration * 2; half++) {
+    for (let half = 0; half <= reelDuration * 2; half++) {
       const f = Math.min(max, half * 0.5 * state.fps);
       const x = Math.round(inset + (scrubW - inset * 2) * (max ? f / max : 0) - 0.5);
       const major = half % 2 === 0;
@@ -947,13 +1029,17 @@ export async function mountStudio(root: HTMLElement) {
       ctx.fillRect(x, major ? 23 : 25, 1, major ? 5 : 3);
     }
     ctx.fillStyle = '#ddd';
-    for (const z of state.focus) {
-      const x = inset + (scrubW - inset * 2) * Math.min(1, z.at * state.fps / Math.max(1, max));
-      ctx.beginPath();
-      ctx.moveTo(x - 3, 4);
-      ctx.lineTo(x + 3, 4);
-      ctx.lineTo(x, 9);
-      ctx.fill();
+    const scale = (scrubW - inset * 2) * state.fps / Math.max(1, max);
+    for (const item of scenes) {
+      if (item.start) ctx.fillRect(Math.round(inset + item.start * scale), 9, 1, 18);
+      for (const z of item.settings.focus) {
+        const x = inset + (item.start + z.at) * scale;
+        ctx.beginPath();
+        ctx.moveTo(x - 3, 4);
+        ctx.lineTo(x + 3, 4);
+        ctx.lineTo(x, 9);
+        ctx.fill();
+      }
     }
   }
 
@@ -988,13 +1074,20 @@ export async function mountStudio(root: HTMLElement) {
     $.len.style.setProperty('--p', `${((state.duration - MIN_LEN) / (MAX_LEN - MIN_LEN)) * 100}%`);
     $.lenValue.textContent = fmtSeconds(state.duration);
     $.urlField.hidden = state.device !== 'browser';
-    const clear = backdrop.color === null;
+    shownFrame = -1;
+    outgoingPaper = backdrop.color;
+    incomingPaper = active > 0 && outgoingPaper !== null ? getBackdrop(scenes[active - 1].settings.background).color : null;
+    const clear = outgoingPaper === null;
     $.frame.classList.toggle('checker', clear);
     const { width, height } = outputSize(state);
-    $.caption.textContent = `${width} × ${height} at ${state.fps} fps${clear ? ', transparent WebM' : ''}`;
+    $.caption.textContent = `${width} × ${height} at ${state.fps} fps${reelAlpha() ? ', transparent WebM' : ''}`;
   }
 
   /** What Auto and Beside do with the current frame and device, in a sentence. */
+  function reelAlpha() {
+    return scenes.some(item => getBackdrop(item.settings.background).color === null);
+  }
+
   function layoutHint() {
     const [a, b] = ASPECTS[state.aspect];
     if (state.layout === 'above') return '';
@@ -1014,11 +1107,18 @@ export async function mountStudio(root: HTMLElement) {
       delete patch.duration;
     }
     Object.assign(state, patch);
+    scene.settings = sceneSettings(state);
+    revision++;
     const changed = (k: keyof State) => prev[k] !== state[k];
     stage.configure(stageConfig(state));
     if (changed('aspect')) layout();
     if (changed('duration') || changed('fps')) syncTimeline();
     if (changed('focus')) drawTicks();
+    if (scenes.length > 1) {
+      refreshCard(active);
+      queueSceneThumb(scene);
+      if (changed('zoom') || changed('layout')) scenes.forEach(queueSceneThumb);
+    }
     if (placingAt !== null) setPlacement(null);
     if (changed('device') || changed('finish') || changed('background') || changed('zoom') || (changed('url') && state.device === 'browser')) {
       scheduleThumbs();
@@ -1031,15 +1131,15 @@ export async function mountStudio(root: HTMLElement) {
 
   function pickShot(id: string) {
     const p = getPreset(id);
-    update(lengthTouched ? { preset: p.id } : { preset: p.id, duration: p.duration });
+    update(scene.lengthTouched ? { preset: p.id } : { preset: p.id, duration: p.duration });
     radios($.shots).forEach((b) => {
       if (b.dataset.value === p.id) b.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
     });
     if (reduceMotion) {
       setPlaying(false);
-      seekFrame(p.still * state.duration * state.fps);
+      seekFrame((scene.start + p.still * state.duration) * state.fps);
     } else {
-      seekFrame(0);
+      seekFrame(scene.start * state.fps);
       setPlaying(true);
     }
   }
@@ -1049,7 +1149,7 @@ export async function mountStudio(root: HTMLElement) {
   async function checkFormat() {
     const token = ++formatToken;
     const { width, height } = outputSize(state);
-    const clear = getBackdrop(state.background).color === null;
+    const clear = reelAlpha();
     let problem = '';
     if (!canExportInBrowser()) {
       problem = 'This browser can’t encode video. Use a recent Chrome, Edge or Safari, or the command-line tool.';
@@ -1072,22 +1172,30 @@ export async function mountStudio(root: HTMLElement) {
   };
   function writeHash() {
     clearTimeout(hashTimer);
-    const q = new URLSearchParams();
+    let previous = sceneParams(scenes[0]);
+    const q = new URLSearchParams(previous);
+    if (scenes.length === 1 && scene.settings.duration !== DEFAULTS.duration) q.set('len', String(scene.settings.duration));
+    // Consecutive duplicates cost only "&s=" even with custom titles and focus tracks.
+    for (const item of scenes.slice(1)) {
+      const current = sceneParams(item);
+      const delta = new URLSearchParams();
+      for (const key of new Set([...previous.keys(), ...current.keys()])) {
+        const values = current.getAll(key);
+        const old = previous.getAll(key);
+        if (values.length === old.length && values.every((v, i) => v === old[i])) continue;
+        if (!values.length) delta.append('-', key);
+        for (const value of values) delta.append(key, value);
+      }
+      q.append('s', delta.toString());
+      previous = current;
+    }
+    if (scenes.length > 1 && transition === 'dip') q.set('tr', 'd');
     const put = (key: string, value: string | number, fallback: string | number) => {
       if (value !== fallback) q.set(key, String(value));
     };
-    put('shot', state.preset, DEFAULTS.preset);
-    put('device', state.device, DEFAULTS.device);
-    put('finish', state.finish, DEFAULTS.finish);
-    put('bg', state.background, DEFAULTS.background);
-    put('title', state.title, DEFAULTS.title);
-    put('sub', state.subtitle, DEFAULTS.subtitle);
-    put('url', state.url, DEFAULTS.url);
     put('layout', state.layout, DEFAULTS.layout);
     put('zoom', state.zoom, DEFAULTS.zoom);
-    for (const z of state.focus) q.append('focus', [z.at, z.x, z.y, z.scale, z.hold].join(','));
-    if (lengthTouched || state.focus.length) put('len', state.duration, getPreset(state.preset).duration);
-    if (aspectTouched) put('ar', state.aspect, '');
+    if (aspectTouched || state.aspect !== aspectFor(scenes[0].settings.device)) put('ar', state.aspect, '');
     put('res', state.res, DEFAULTS.res);
     put('fps', state.fps, DEFAULTS.fps);
     if (!state.blur) q.set('blur', '0');
@@ -1122,99 +1230,330 @@ export async function mountStudio(root: HTMLElement) {
     return thumbStage;
   }
 
+  const sceneThumbs = new Set<Scene>();
+  let thumbPoster: HTMLCanvasElement | null = null;
+  let singleShotPoster: HTMLCanvasElement | null = null;
+
+  function queueSceneThumb(item: Scene) {
+    sceneThumbs.add(item);
+    if (!thumbBusy) pumpThumbs();
+  }
+
   function startThumbs() {
     if (exporting) return scheduleThumbs(800);
     if (!makeThumbStage()) return;
-    thumbStage!.setSource(media ? stillOf(media.src) : null);
+    singleShotPoster = scenes.length === 1 && scene.media && !loading ? posterOf(stage.media) : null;
     thumbQueue = PRESETS.map((_, i) => i);
     if (!thumbBusy) pumpThumbs();
   }
 
   function pumpThumbs() {
-    const i = thumbQueue.shift();
     const ts = thumbStage;
-    if (i === undefined || !ts || exporting) {
+    if (!ts || exporting || (!sceneThumbs.size && !thumbQueue.length)) {
       thumbBusy = false;
       return;
     }
     thumbBusy = true;
     whenIdle(async () => {
-      const p = PRESETS[i];
-      ts.configure({ ...stageConfig(state), preset: p.id, title: '', subtitle: '', duration: p.duration, focus: [] });
-      await ts.warm(); // a new cast compiles off the main thread instead of stalling playback
-      await ts.renderExact(p.still * p.duration);
-      const ctx = thumbCtx[i];
-      ctx.clearRect(0, 0, THUMB_W, THUMB_H);
-      ctx.drawImage(ts.canvas, 0, 0, THUMB_W, THUMB_H);
+      if (exporting) { thumbBusy = false; return; }
+      const card: Scene | undefined = sceneThumbs.values().next().value;
+      if (!card && !thumbQueue.length) { thumbBusy = false; return; }
+      if (card) sceneThumbs.delete(card);
+      const item = card ?? scene;
+      const i = card ? -1 : thumbQueue.shift()!;
+      const p = card ? getPreset(item.settings.preset) : PRESETS[i];
+      const config = { ...item.settings, layout: state.layout, zoom: state.zoom };
+      if (!card) Object.assign(config, { preset: p.id, title: '', subtitle: '', duration: p.duration, focus: [] });
+      const poster = !card && scenes.length === 1 ? singleShotPoster : item.media?.poster ?? null;
+      if (thumbPoster !== poster) {
+        thumbPoster = poster;
+        ts.setSource(poster ? new ImageSource(poster) : null);
+      }
+      ts.configure(config);
+      await ts.warm();
+      await ts.renderExact(p.still * config.duration);
+      const ctx = card ? card.thumb.getContext('2d')! : thumbCtx[i];
+      ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.drawImage(ts.canvas, 0, 0, ctx.canvas.width, ctx.canvas.height);
+      if (card && !ts.overlay.hidden) ctx.drawImage(ts.overlay, 0, 0, ctx.canvas.width, ctx.canvas.height);
       pumpThumbs();
     });
   }
 
+  // -------------------------------------------------------------- scenes
+
+  let lastDip = Number.NaN;
+  let dipPaper: string | null | undefined;
+  let incomingPaper: string | null;
+  let outgoingPaper: string | null;
+  function amountAt(frame: number) {
+    return transition === 'dip' ? reelDip(frame, Math.round(state.duration * state.fps), active > 0, active < scenes.length - 1) : 0;
+  }
+  function paperAt(amount: number) {
+    return amount < 0 ? incomingPaper : outgoingPaper;
+  }
+  function syncDip(frame: number) {
+    const amount = amountAt(frame);
+    const paper = amount ? paperAt(amount) : undefined;
+    if (lastDip === amount && dipPaper === paper) return;
+    lastDip = amount;
+    dipPaper = paper;
+    $.dip.hidden = !amount;
+    if (amount) {
+      $.dip.style.backgroundColor = paper ?? '';
+      $.dip.classList.toggle('checker', paper === null);
+      $.dip.style.opacity = String(Math.abs(amount));
+    }
+  }
+
+  function refreshCard(i: number) {
+    const card = $.scenes.children[i] as HTMLButtonElement | undefined;
+    if (!card) return;
+    const settings = scenes[i].settings;
+    card.lastElementChild!.textContent = `${i + 1} · ${fmtSeconds(settings.duration)}`;
+    card.setAttribute('aria-label', `Scene ${i + 1}, ${getPreset(settings.preset).name}, ${settings.duration} seconds`);
+  }
+
+  function renderCards() {
+    const multi = scenes.length > 1;
+    $.singleAdd.hidden = multi;
+    $.strip.hidden = $.transitionField.hidden = !multi;
+    $.add.disabled = $.duplicate.disabled = scenes.length >= 8;
+    $.scenes.replaceChildren();
+    if (!multi) return;
+    for (const [i, item] of scenes.entries()) {
+      const button = document.createElement('button');
+      button.className = 'scene-card';
+      button.type = 'button';
+      button.draggable = true;
+      button.setAttribute('role', 'radio');
+      button.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight');
+      button.dataset.value = String(i);
+      button.dataset.tip = 'Drag to reorder';
+      button.dataset.kbd = 'Alt ← →';
+      button.append(item.thumb, document.createElement('span'));
+      $.scenes.append(button);
+      refreshCard(i);
+    }
+    check($.scenes, String(active));
+    check($.transition, transition);
+  }
+
+  function prepareNext() {
+    const next = scenes[(active + 1) % scenes.length];
+    const media = next !== scene && (next.media?.video || next.media !== scene.media) ? next.media : null;
+    // A duplicated video needs its own first frame while the outgoing copy is still playing.
+    lookahead.prepare(media, src => {
+      if (!exporting) stage.prewarmSource(src);
+    });
+    if (next === scene) return;
+    whenIdle(async () => {
+      if (exporting || next !== scenes[(active + 1) % scenes.length]) return;
+      const s = next.settings;
+      const cast = getPreset(s.preset).cast(s.device);
+      try {
+        await stage.prewarm(cast, s.finish, s.url);
+        if (!exporting && !next.media && next === scenes[(active + 1) % scenes.length]) stage.prewarmSource(null, cast);
+      } catch {
+        // The regular render still works if the driver declines a warmup.
+      }
+    });
+  }
+
+  function activate(index: number) {
+    active = index;
+    scene = scenes[index];
+    Object.assign(state, scene.settings);
+    revision++;
+    stage.configure(stageConfig(state));
+    $.title.value = state.title;
+    $.subtitle.value = state.subtitle;
+    $.url.value = state.url;
+    if (placingAt !== null) setPlacement(null);
+    syncControls();
+    renderFocusList();
+    check($.scenes, String(index));
+    const selected = $.scenes.children[index] as HTMLElement | undefined;
+    if (selected && $.scenes.contains(document.activeElement)) selected.focus({ preventScroll: true });
+    if (selected) {
+      // Scroll only the strip. scrollIntoView would move the whole mobile inspector at every cut.
+      const left = selected.offsetLeft;
+      if (left < $.scenes.scrollLeft) $.scenes.scrollLeft = left;
+      else if (left + selected.offsetWidth > $.scenes.scrollLeft + $.scenes.clientWidth)
+        $.scenes.scrollLeft = left + selected.offsetWidth - $.scenes.clientWidth;
+    }
+    attachMedia();
+    prepareNext();
+    scheduleThumbs();
+    shownFrame = -1;
+    requestRender();
+  }
+
+  function locate(seconds: number) {
+    let index = active;
+    while (index > 0 && seconds < scenes[index].start) index--;
+    while (index + 1 < scenes.length && seconds >= scenes[index + 1].start) index++;
+    t = seconds - scenes[index].start;
+    if (index !== active) activate(index);
+  }
+
+  function selectScene(index: number) {
+    setPlaying(false);
+    t = 0;
+    activate(index);
+  }
+
+  function afterEdit(index: number) {
+    active = index;
+    renderCards();
+    selectScene(index);
+    syncTimeline();
+    void checkFormat();
+    saveHash();
+    if (scenes.length === 1) $.singleAdd.focus();
+    else (radios($.scenes)[index]).focus();
+  }
+
+  function addScene() {
+    if (scenes.length >= 8) return;
+    setPlaying(false);
+    const copy = makeScene({ ...scene.settings, focus: scene.settings.focus.map(z => ({ ...z })) });
+    copy.media = scene.media;
+    copy.lengthTouched = scene.lengthTouched;
+    scenes.splice(active + 1, 0, copy);
+    if (scenes.length === 2) queueSceneThumb(scene);
+    queueSceneThumb(copy);
+    afterEdit(active + 1);
+  }
+
+  function moveScene(from: number, to: number) {
+    if (from === to || to < 0 || to >= scenes.length) return;
+    setPlaying(false);
+    scenes.splice(to, 0, scenes.splice(from, 1)[0]);
+    afterEdit(to);
+  }
+
   // -------------------------------------------------------------- media
+
+  const uploads = new Map<Scene, File>();
 
   function showMedia(loadingName?: string) {
     const ctx = $.mediaThumb.getContext('2d')!;
     ctx.fillStyle = '#191919';
     ctx.fillRect(0, 0, 112, 70);
+    $.demo.hidden = !scene.media;
     if (loadingName) {
       $.mediaName.textContent = loadingName;
       $.mediaMeta.textContent = 'Loading…';
       return;
     }
     const src = stage.media;
-    drawCover(ctx, src.image, 112, 70);
-    $.demo.hidden = !media;
-    if (!media) {
-      $.mediaName.textContent = 'Sample calendar app';
-      $.mediaName.removeAttribute('title');
-      $.mediaMeta.textContent = 'Built-in demo, animated';
+    drawCover(ctx, scenes.length > 1 && scene.media ? scene.media.poster : src.image, 112, 70);
+    const file = scene.media?.file;
+    $.mediaName.textContent = file?.name ?? 'Sample calendar app';
+    $.mediaName.title = file?.name ?? '';
+    const size = `${src.width} × ${src.height}`;
+    $.mediaMeta.textContent = !file ? 'Built-in demo, animated' : Number.isFinite(src.duration) ? `${size}, ${fmtClock(src.duration)}` : size;
+  }
+
+  function attachMedia() {
+    const token = ++mediaToken;
+    const wanted = scene.media;
+    loading = false;
+    if (attached === wanted && (!wanted?.video || attachedScene === scene)) {
+      if (playing) stage.media.play?.();
+      showMedia(uploads.get(scene)?.name);
       return;
     }
-    $.mediaName.textContent = media.name;
-    $.mediaName.title = media.name;
-    const size = `${src.width} × ${src.height}`;
-    $.mediaMeta.textContent = Number.isFinite(src.duration) ? `${size}, ${fmtClock(src.duration)}` : size;
+    const install = (src: ScreenSource | null) => {
+      if (token !== mediaToken) { src?.dispose(); return; }
+      const outgoing = attached;
+      stage.setSource(src, outgoing?.video && playing ? old => lookahead.park(outgoing, old) : undefined);
+      attached = wanted;
+      attachedScene = scene;
+      loading = false;
+      revision++;
+      if (playing) stage.media.play?.();
+      showMedia();
+      requestRender();
+    };
+    if (!wanted) return install(null);
+    const next = lookahead.take(wanted);
+    if (!(next instanceof Promise)) return install(next);
+    stage.media.pause?.();
+    loading = true;
+    showMedia(wanted.file.name);
+    void next.then(install, err => {
+      if (token !== mediaToken) return;
+      scene.media = null;
+      attached = null;
+      loading = false;
+      stage.setSource(null);
+      showMedia();
+      requestRender();
+      toast(errorText(err), 'error');
+    });
   }
 
   async function loadFile(file: File) {
     if (exporting) return;
-    const isVideo = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name);
-    const isImage = !isVideo && (file.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp)$/i.test(file.name));
-    if (!isVideo && !isImage) {
+    const video = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name);
+    const image = file.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp)$/i.test(file.name);
+    if (!video && !image) {
       toast('Mockreel takes videos (MP4, MOV, WebM) and images (PNG, JPEG, WebP).', 'error');
       return;
     }
-    const token = ++mediaToken;
+    if (scenes.length > 1) setPlaying(false);
+    const target = scene;
+    uploads.set(target, file);
     showMedia(file.name);
-    let src: ScreenSource;
     try {
-      src = isVideo ? await VideoSource.fromBlob(file) : await loadImage(file);
-    } catch (err) {
-      if (token === mediaToken) {
+      const src = await openMedia(file, video);
+      if (uploads.get(target) !== file || !scenes.includes(target)) return src.dispose();
+      target.media = { file, video, poster: posterOf(src) };
+      const duration = Math.round(src.duration * 2) / 2;
+      if (video && src.duration >= MIN_LEN && src.duration <= MAX_LEN && target.settings.focus.every(z => z.at < duration)) {
+        target.lengthTouched = true;
+        target.settings.duration = duration;
+        if (target === scene) state.duration = duration;
+      }
+      if (target === scene) {
+        mediaToken++;
+        stage.setSource(src);
+        attached = target.media;
+        attachedScene = target;
+        loading = false;
+        revision++;
+        stage.configure(stageConfig(state));
+        if (playing) src.play?.();
         showMedia();
+        syncControls();
+        scheduleThumbs();
+      } else src.dispose();
+      if (scenes.length > 1) {
+        refreshCard(scenes.indexOf(target));
+        queueSceneThumb(target);
+      }
+      syncTimeline();
+      prepareNext();
+      saveHash();
+      requestRender();
+    } catch (err) {
+      if (uploads.get(target) === file) {
+        if (target === scene) showMedia();
         toast(errorText(err), 'error');
       }
-      return;
+    } finally {
+      if (uploads.get(target) === file) uploads.delete(target);
     }
-    if (token !== mediaToken) return src.dispose();
-    media = { name: file.name, src };
-    stage.setSource(src);
-    if (isVideo && src.duration >= MIN_LEN && src.duration <= MAX_LEN) {
-      // Short recordings set the clip length, so the video plays exactly once.
-      lengthTouched = true;
-      update({ duration: Math.round(src.duration * 2) / 2 });
-    }
-    if (playing) src.play?.();
-    showMedia();
-    scheduleThumbs();
-    requestRender();
   }
 
   function useDemo() {
-    mediaToken++;
-    media = null;
-    stage.setSource(null);
-    showMedia();
+    uploads.delete(scene);
+    scene.media = null;
+    attachMedia();
+    prepareNext();
+    if (scenes.length > 1) queueSceneThumb(scene);
     scheduleThumbs();
     requestRender();
   }
@@ -1239,17 +1578,15 @@ export async function mountStudio(root: HTMLElement) {
       abort.abort();
       return;
     }
-    const { width, height } = outputSize(state);
-    const alpha = getBackdrop(state.background).color === null;
-    const format = alpha ? 'webm' : 'mp4';
-    await checkFormat();
-    if (formatProblem) {
-      toast(formatProblem, 'error');
-      return;
-    }
-    abort = new AbortController();
+    if (exporting) return;
+    if (loading || uploads.size) return toast('Wait for the screen media to finish loading.');
     const resume = playing;
     setPlaying(false);
+    const { width, height } = outputSize(state);
+    const alpha = reelAlpha();
+    const format = alpha ? 'webm' : 'mp4';
+    const multi = scenes.length > 1;
+    abort = new AbortController();
     hideTip();
     exporting = true;
     $.main.inert = true;
@@ -1263,7 +1600,10 @@ export async function mountStudio(root: HTMLElement) {
     const started = performance.now();
     let shown = -1;
     try {
-      const blob = await exportVideo(stage, {
+      await checkFormat();
+      if (abort.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+      if (formatProblem) throw new Error(formatProblem);
+      const options: ExportOptions = {
         width,
         height,
         fps: state.fps,
@@ -1278,8 +1618,20 @@ export async function mountStudio(root: HTMLElement) {
             setProgress(done / total);
           }
         },
-      });
-      const name = `mockreel-${state.preset}-${width}x${height}.${format}`;
+      };
+      let blob: Blob;
+      if (multi) {
+        lookahead.clear();
+        stage.setSource(null);
+        attached = null;
+        attachedScene = null;
+        const reel = scenes.map(({ settings, media }) => ({
+          config: { ...settings, layout: state.layout, zoom: state.zoom },
+          loadSource: async () => media ? openMedia(media.file, media.video, false) : null,
+        }));
+        blob = await exportReel(stage, reel, { ...options, transition });
+      } else blob = await exportVideo(stage, options);
+      const name = `mockreel-${multi ? 'reel' : state.preset}-${width}x${height}.${format}`;
       download(blob, name);
       const secs = (performance.now() - started) / 1000;
       toast(`Exported ${name} (${fmtBytes(blob.size)}) in ${secs.toFixed(1)}${NBSP}s`);
@@ -1287,6 +1639,13 @@ export async function mountStudio(root: HTMLElement) {
       if ((err as Error)?.name === 'AbortError') toast('Export cancelled');
       else toast(errorText(err), 'error');
     } finally {
+      if (multi) {
+        stage.setSource(null);
+        attached = null;
+        stage.configure(stageConfig(state));
+        attachMedia();
+        prepareNext();
+      }
       abort = null;
       exporting = false;
       $.main.inert = false;
@@ -1303,14 +1662,18 @@ export async function mountStudio(root: HTMLElement) {
 
   async function savePng() {
     if (exporting) return;
-    const { width, height } = outputSize(state);
+    if (loading || uploads.size) return toast('Wait for the screen media to finish loading.');
     setPlaying(false);
+    const { width, height } = outputSize(state);
     const f = Math.round(t * state.fps);
+    const amount = amountAt(f);
+    const dip = amount ? { color: paperAt(amount), amount: Math.abs(amount) } : undefined;
     exporting = true;
+    $.main.inert = true;
     stage.setSize(width, height, 1);
     try {
       stage.shutterFps = state.fps;
-      const blob = await exportPng(stage, f / state.fps, width, height, state.blur ? STILL_SAMPLES : 1);
+      const blob = await exportPng(stage, f / state.fps, width, height, state.blur ? STILL_SAMPLES : 1, dip);
       const name = `mockreel-${state.preset}-${(f / state.fps).toFixed(2)}s.png`;
       download(blob, name);
       toast(`Saved ${name}`);
@@ -1318,6 +1681,7 @@ export async function mountStudio(root: HTMLElement) {
       toast(errorText(err), 'error');
     } finally {
       exporting = false;
+      $.main.inert = false;
       applySize();
       requestRender();
     }
@@ -1327,7 +1691,7 @@ export async function mountStudio(root: HTMLElement) {
     writeHash();
     try {
       await navigator.clipboard.writeText(location.href);
-      toast(media ? 'Link copied. Your recording stays on this device.' : 'Link copied');
+      toast(scenes.some(item => item.media) ? 'Link copied. Your recording stays on this device.' : 'Link copied');
     } catch {
       toast('Couldn’t copy the link. Copy it from the address bar instead.', 'error');
     }
@@ -1335,10 +1699,54 @@ export async function mountStudio(root: HTMLElement) {
 
   // -------------------------------------------------------------- wiring
 
+  // Keep the scene under the inspector stable while typing or operating a picker.
+  const pauseForEditing = (event: Event) => {
+    if (scenes.length > 1 && (event.target as Element).closest('.inspector')) setPlaying(false);
+  };
+  $.main.addEventListener('focusin', pauseForEditing);
+  $.main.addEventListener('pointerdown', pauseForEditing);
+  onRadio($.scenes, value => selectScene(Number(value)));
+  onRadio($.transition, value => {
+    transition = value as ReelTransition;
+    check($.transition, transition);
+    shownFrame = -1;
+    requestRender();
+    saveHash();
+  });
+  for (const button of [$.singleAdd, $.add, $.duplicate]) button.addEventListener('click', addScene);
+  $.remove.addEventListener('click', () => {
+    if (scenes.length === 1) return;
+    setPlaying(false);
+    uploads.delete(scene);
+    sceneThumbs.delete(scene);
+    scenes.splice(active, 1);
+    afterEdit(Math.min(active, scenes.length - 1));
+  });
+  let dragged: Scene | null = null;
+  const cardAt = (e: DragEvent) => (e.target as Element).closest<HTMLElement>('.scene-card');
+  $.scenes.addEventListener('dragstart', e => {
+    const card = cardAt(e);
+    if (!card) return;
+    dragged = scenes[Number(card.dataset.value)];
+    e.dataTransfer!.effectAllowed = 'move';
+    e.dataTransfer!.setData('text/plain', card.getAttribute('aria-label')!);
+  });
+  $.scenes.addEventListener('dragover', e => {
+    if (dragged && cardAt(e)) e.preventDefault();
+  });
+  $.scenes.addEventListener('drop', e => {
+    const card = cardAt(e);
+    if (!dragged || !card) return;
+    e.preventDefault();
+    moveScene(scenes.indexOf(dragged), Number(card.dataset.value));
+    dragged = null;
+  });
+  $.scenes.addEventListener('dragend', () => { dragged = null; });
+
   onRadio($.shots, pickShot);
   onRadio($.device, (v) => {
     const device = v as DeviceKind;
-    if (aspectTouched || aspectFor(device) === state.aspect) return update({ device });
+    if (scenes.length > 1 || aspectTouched || aspectFor(device) === state.aspect) return update({ device });
     update({ device, aspect: aspectFor(device) });
     toast(`Switched to ${state.aspect} for the ${device}. Pick another aspect ratio under Format to keep it.`);
   });
@@ -1366,7 +1774,7 @@ export async function mountStudio(root: HTMLElement) {
   $.fps.addEventListener('change', () => update({ fps: Number($.fps.value) as Rate }));
   $.blur.addEventListener('change', () => update({ blur: $.blur.checked }));
   $.len.addEventListener('input', () => {
-    lengthTouched = true;
+    scene.lengthTouched = true;
     update({ duration: Number($.len.value) });
   });
   $.title.addEventListener('input', () => update({ title: $.title.value }));
@@ -1375,7 +1783,19 @@ export async function mountStudio(root: HTMLElement) {
   $.url.addEventListener('input', () => {
     // The address bar is baked into the device, so rebuild once typing pauses.
     clearTimeout(urlTimer);
-    urlTimer = window.setTimeout(() => update({ url: $.url.value.trim() }), 220);
+    const url = $.url.value.trim();
+    scene.settings.url = state.url = url;
+    const edited = scene;
+    saveHash();
+    urlTimer = window.setTimeout(() => {
+      if (edited === scene) {
+        stage.configure({ url });
+        revision++;
+        scheduleThumbs();
+        requestRender();
+      }
+      if (scenes.length > 1 && scenes.includes(edited)) queueSceneThumb(edited);
+    }, 220);
   });
 
   $.play.addEventListener('click', () => setPlaying(!playing));
@@ -1432,7 +1852,7 @@ export async function mountStudio(root: HTMLElement) {
     const index = Number(button.closest<HTMLElement>('.focus-row')!.dataset.index);
     if (button.hasAttribute('data-seek')) {
       setPlaying(false);
-      seekFrame(state.focus[index].at * state.fps);
+      seekFrame((scene.start + state.focus[index].at) * state.fps);
     } else {
       update({ focus: state.focus.filter((_, i) => i !== index) });
       renderFocusList();
@@ -1472,7 +1892,11 @@ export async function mountStudio(root: HTMLElement) {
     const r = $.keys.getBoundingClientRect();
     if (e.target === $.keys && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) $.keys.close();
   });
-  $.choose.addEventListener('click', () => $.file.click());
+  function chooseFile() {
+    if (scenes.length > 1) setPlaying(false);
+    $.file.click();
+  }
+  $.choose.addEventListener('click', chooseFile);
   $.file.addEventListener('change', () => {
     const f = $.file.files?.[0];
     if (f) void loadFile(f);
@@ -1541,7 +1965,7 @@ export async function mountStudio(root: HTMLElement) {
     }
     if (mod && !e.altKey && !e.shiftKey && key === 'o') {
       e.preventDefault();
-      if (!exporting) $.file.click();
+      if (!exporting) chooseFile();
       return;
     }
     if (e.key === 'Escape' && abort) {
@@ -1549,7 +1973,14 @@ export async function mountStudio(root: HTMLElement) {
       abort.abort();
       return;
     }
-    if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || exporting || $.keys.open) return;
+    if (isTyping(e.target) || e.metaKey || e.ctrlKey || exporting || $.keys.open) return;
+    if (e.altKey) {
+      if (scenes.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        moveScene(active, active + (e.key === 'ArrowLeft' ? -1 : 1));
+      }
+      return;
+    }
     const onRange = e.target instanceof HTMLInputElement && e.target.type === 'range';
     switch (e.key) {
       case ' ':
@@ -1563,7 +1994,7 @@ export async function mountStudio(root: HTMLElement) {
         e.preventDefault();
         setPlaying(false);
         const step = e.shiftKey ? state.fps : 1;
-        seekFrame(Math.round(t * state.fps) + (e.key === 'ArrowLeft' ? -step : step));
+        seekFrame(Math.round((scene.start + t) * state.fps) + (e.key === 'ArrowLeft' ? -step : step));
         return;
       }
       case 'Home':
@@ -1594,6 +2025,7 @@ export async function mountStudio(root: HTMLElement) {
 
   // -------------------------------------------------------------- start
 
+  renderCards();
   syncControls();
   renderFocusList();
   syncTimeline();
@@ -1619,6 +2051,10 @@ export async function mountStudio(root: HTMLElement) {
   // First frames pay one-time GPU costs (texture uploads, buffers): draw the preview and
   // the first thumbnail while the canvas is still invisible, so the fade-in runs smooth.
   requestRender();
+  if (scenes.length > 1) {
+    scenes.forEach(queueSceneThumb);
+    prepareNext();
+  }
   startThumbs();
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   $.frame.classList.add('ready');
@@ -1631,7 +2067,9 @@ export async function mountStudio(root: HTMLElement) {
   requestRender();
   // Background work, staggered so none of it lands on the fade-in or on each other:
   // every device, so switching is instant.
-  setTimeout(() => whenIdle(() => void stage.prewarm(DEVICES.map((d) => d.id)).catch(() => {})), 1200);
+  setTimeout(() => whenIdle(() => {
+    if (scenes.length === 1 && !exporting) void stage.prewarm(DEVICES.map(d => d.id)).catch(() => {});
+  }), 1200);
   // The encoder probe can stall the GPU for a moment (it wakes the hardware encoder), so
   // it waits for a sign of export instead of landing mid-playback. Settings changes and
   // export itself also run it. Without WebCodecs the answer needs no probe: show it now.
