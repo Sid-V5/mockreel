@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { normalizeFocus, type FocusZoom } from '../../cli/focus.mjs';
+import { FocusMove, focusTrack } from './focus';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
 import { Device, GLINT, makeDevice, type DeviceKind, type Finish } from './devices';
 import { DemoSource, type ScreenSource } from './media';
@@ -25,6 +27,7 @@ export interface StageConfig {
   layout: TitleLayout;
   /** Camera framing: above 1 moves in, below 1 pulls back. */
   zoom: number;
+  focus: FocusZoom[];
 }
 
 /** Never equal to a real overlay key: forces the next draw to repaint (or clear) titles. */
@@ -41,6 +44,7 @@ export const DEFAULT_CONFIG: StageConfig = {
   duration: 6,
   layout: 'auto',
   zoom: 1,
+  focus: [],
 };
 
 export const TITLE_FONT = '"Archivo Variable", Archivo, "Helvetica Neue", Arial, sans-serif';
@@ -285,6 +289,8 @@ export class Stage {
   private castKey = '';
   private paperKey = '';
   private overlayKey = REDRAW;
+  private overlayOpacity = 1;
+  private paintedOpacity = 1;
   private titled = false;
   private textKey = REDRAW;
   private text: TextLayout | null = null;
@@ -302,6 +308,8 @@ export class Stage {
   private cssHeight = 0;
   private ratio = 1;
   private shotObj: Shot;
+  private focusMove = new FocusMove();
+  private track: ReturnType<typeof focusTrack> = [];
   private bgColor = new THREE.Color();
   private lite: boolean;
 
@@ -415,7 +423,12 @@ export class Stage {
   }
 
   configure(patch: Partial<StageConfig>) {
-    this.cfg = { ...this.cfg, ...patch };
+    const cfg = { ...this.cfg, ...patch };
+    if (patch.focus !== undefined || cfg.duration !== this.cfg.duration) {
+      cfg.focus = normalizeFocus(cfg.focus, cfg.duration);
+      this.track = focusTrack(cfg.focus);
+    }
+    this.cfg = cfg;
     const preset = getPreset(this.cfg.preset);
     const kinds = preset.cast(this.cfg.device);
     const key = [kinds.join('+'), this.cfg.finish, this.cfg.url].join('|');
@@ -554,19 +567,40 @@ export class Stage {
     s.glint = -1;
     s.aperture = 1;
     getPreset(this.cfg.preset).apply(s);
+    const weight = this.track.length && this.focusMove.sample(this.track, t);
+    const push = weight && this.focusMove.apply(s, weight);
     this.renderer.toneMappingExposure = s.exposure;
     GLINT.value = s.glint > 0 && s.glint < 1 ? -0.3 + s.glint * 1.6 : -9;
     // The studio lights drift a little through every shot, so reflections slide along the metal.
     this.scene.environmentRotation.y = (s.p - 0.5) * 0.6;
     cam.updateProjectionMatrix();
+    if (push && text) {
+      // Release the off-centre title composition as the feature takes the frame.
+      cam.projectionMatrix.elements[8] *= 1 - push;
+      cam.projectionMatrix.elements[9] *= 1 - push;
+      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    }
     for (const d of this.devices) d.refreshScreen();
+    return push;
   }
 
   private draw(t: number) {
-    this.pose(t);
+    this.overlayOpacity = 1 - this.pose(t);
     this.set.update(this.renderer);
     this.renderer.render(this.scene, this.camera);
     this.drawOverlay(t);
+  }
+
+  /** Pick on the sharp, centre-shutter pose, even after paused lens refinement. */
+  pickScreen(t: number, x: number, y: number) {
+    this.pose(t);
+    this.camera.updateMatrixWorld();
+    this.scene.updateMatrixWorld();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), this.camera);
+    const hit = ray.intersectObjects(this.devices, true)[0];
+    if (hit?.object !== this.devices[0].screenMesh || !hit.uv) return null;
+    return { x: hit.uv.x, y: 1 - hit.uv.y };
   }
 
   /**
@@ -577,7 +611,9 @@ export class Stage {
    */
   private drawSample(t: number, i: number) {
     const [dt, ax, ay] = lensSample(i, _lens);
-    this.pose(t + dt * (0.5 / this.shutterFps));
+    const push = this.pose(t + dt * (0.5 / this.shutterFps));
+    // Titles are composited once, at the centre of the shutter (sample zero).
+    if (i === 0) this.overlayOpacity = 1 - push;
     const cam = this.camera;
     const s = this.shotObj;
     cam.updateMatrixWorld();
@@ -745,10 +781,12 @@ export class Stage {
     const words = text?.title ? text.title.lines.reduce((n, l) => n + l.split(' ').length, 0) : 0;
     const subStart = TITLE_START + words * WORD_STAGGER + 0.2;
     const done = t >= subStart + 0.9;
+    const opacity = this.overlayOpacity;
     const key = text ? `${this.textKey}
 ${this.cfg.background}
 ${done ? 'done' : t.toFixed(4)}` : '';
-    if (key === this.overlayKey) return; // settled titles cost nothing per frame
+    if (key === this.overlayKey && opacity === this.paintedOpacity) return;
+    this.paintedOpacity = opacity;
     this.overlayKey = key;
     const o = this.overlay;
     this.titled = !!key;
@@ -767,6 +805,7 @@ ${done ? 'done' : t.toFixed(4)}` : '';
     } else {
       ctx.clearRect(0, 0, w, h);
     }
+    if (opacity === 0) return;
     const light = getBackdrop(this.cfg.background).light;
     ctx.save();
     ctx.textAlign = 'left';
@@ -789,7 +828,7 @@ ${done ? 'done' : t.toFixed(4)}` : '';
           const k = easeOutQuint(range(t, TITLE_START + n * WORD_STAGGER, TITLE_START + n * WORD_STAGGER + 0.95));
           n++;
           if (k > 0) {
-            ctx.globalAlpha = Math.min(1, k * 1.6);
+            ctx.globalAlpha = opacity * Math.min(1, k * 1.6);
             ctx.fillText(word, x, y + (1 - k) * b.size * 0.9);
           }
           x += ctx.measureText(word).width + space;
@@ -800,7 +839,7 @@ ${done ? 'done' : t.toFixed(4)}` : '';
     if (text.sub) {
       const b = text.sub;
       const k = easeOutCubic(range(t, text.title ? subStart : TITLE_START, (text.title ? subStart : TITLE_START) + 0.9));
-      ctx.globalAlpha = k * 0.74;
+      ctx.globalAlpha = opacity * k * 0.74;
       ctx.textAlign = text.beside ? 'left' : 'center';
       setSubFont(ctx, b.size);
       const dy = (1 - k) * b.size * 0.7;

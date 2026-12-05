@@ -79,6 +79,7 @@ as a fallback when the browser cannot decode or encode a format.
 | `-s`, `--subtitle` | Smaller line under the title | none |
 | `--layout` | Where the title goes: `auto` `above` `beside` | `auto`: beside a phone in a landscape frame, otherwise above |
 | `--zoom` | Camera framing, from `0.8` (wider) to `1.25` (closer) | `1` |
+| `--focus` | `at,x,y[,scale[,hold]]` in seconds and normalized screen coordinates. Repeat for more points. | No zooms |
 | `--address` | Address bar text for the browser device | the URL's host |
 | `-a`, `--aspect` | `16:9` `9:16` `1:1` `4:5` | `16:9`, or `9:16` for a phone |
 | `-q`, `--quality` | `720p` `1080p` `1440p` `4k` | `1080p` |
@@ -92,6 +93,20 @@ as a fallback when the browser cannot decode or encode a format.
 | `--browser` | Path to Chrome, Edge or Chromium | found automatically |
 | `--sharp` | Skip motion blur and depth of field. About 8x faster, for drafts | |
 | `--ffmpeg` | Encode with ffmpeg instead of the browser | |
+
+## Focus zooms
+
+At 2.4 seconds, push in on the feature 72% across and 30% down the visible screen:
+
+```bash
+npx mockreel demo -p keynote --focus 2.4,0.72,0.3 -o feature.mp4
+```
+
+The camera takes 0.6 seconds to move in, holds for 1.6 seconds by default, then
+eases back over 0.7 seconds. Scale defaults to 2.2× and accepts 1.5–4×. A hold
+can be zero. Start each zoom before the clip ends. Overlapping zooms glide
+directly between points. In the studio, scrub to the moment, choose **Add at
+playhead** under **Focus**, then click the device screen or enter X and Y percentages.
 
 ## Reels
 
@@ -114,7 +129,8 @@ npx mockreel reel reel.json -q 1080p --fps 30 -o launch.mp4
 
 `input` is the only required scene field. Use a video, image, HTTP(S) page URL or `demo`.
 Relative paths are resolved from the JSON file. Each scene accepts `preset`, `device`,
-`bg`, `finish`, `title`, `subtitle` and `duration` in seconds. Omitted fields use the
+`bg`, `finish`, `title`, `subtitle`, `duration` in seconds and a scene-local `focus`
+array such as `[{"at":2.4,"x":0.72,"y":0.3}]`. Omitted fields use the
 single-shot defaults, which you can override with the corresponding CLI flags. The
 first scene's device sets the default aspect for the whole reel.
 

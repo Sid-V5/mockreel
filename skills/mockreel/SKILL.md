@@ -54,6 +54,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | Goal | Flags |
 | --- | --- |
 | Classic launch video | `-p keynote -d laptop` |
+| Highlight a feature on screen | `--focus 2.4,0.72,0.3` pushes in at 2.4 s, 72% across and 30% down. Append scale and hold seconds or repeat the flag for another feature. |
 | Dramatic opener | `-p reveal -b black` (lights come up on the device) |
 | Product shot for a landing page | `-p hero -b white` |
 | Web app | `-d browser -p float -b fog` (the address bar shows the page's host; change it with `--address`) |

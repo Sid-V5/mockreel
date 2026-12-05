@@ -15,6 +15,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { focusTuple, normalizeFocus } from './focus.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, '../dist');
@@ -68,6 +69,7 @@ ${c.bold('Options')}
       --layout <where>   title position: ${list(LAYOUTS)} ${c.dim('(auto: beside a phone in a landscape frame)')}
       --zoom <n>         camera framing, 0.8 (wider) to 1.25 (closer) ${c.dim('(1)')}
       --address <text>   address bar text for the browser device
+      --focus <tuple>    push to at,x,y[,scale[,hold]] (repeatable, coordinates from top left)
   -a, --aspect <ratio>   ${list(Object.keys(ASPECTS))} ${c.dim('(16:9, phone 9:16)')}
   -q, --quality <q>      ${list(Object.keys(QUALITIES))} ${c.dim('(1080p)')}
       --size <WxH>       exact output size, overrides aspect and quality
@@ -86,7 +88,7 @@ ${c.bold('Options')}
 ${c.bold('Reels')}
   JSON: { "transition": "cut", "scenes": [{ "input": "demo" }, { "input": "shot.png", "preset": "hero" }] }
   Transition: cut (default) or dip. Scene paths are relative to the JSON file.
-  Scene fields: input (required), preset, device, bg, finish, title, subtitle, duration (seconds).
+  Scene fields: input (required), preset, device, bg, finish, title, subtitle, duration (seconds), focus.
   Shot flags supply defaults for omitted fields. Output aspect defaults to the first scene's device.
   Reel outputs: ${list(REEL_EXT)}. Default: mockreel-reel.mp4 (WebM if any scene is transparent).
 
@@ -116,6 +118,7 @@ try {
       title: { type: 'string', short: 't', default: '' },
       subtitle: { type: 'string', short: 's', default: '' },
       address: { type: 'string' },
+      focus: { type: 'string', multiple: true },
       aspect: { type: 'string', short: 'a' },
       layout: { type: 'string', default: 'auto' },
       zoom: { type: 'string', default: '1' },
@@ -181,8 +184,22 @@ if (!(fps >= 1 && fps <= 120)) fail('--fps must be between 1 and 120.');
 const duration = o.duration ? Number(o.duration) : PRESETS[o.preset].duration;
 if (!(duration > 0 && duration <= 60)) fail('--duration must be between 0 and 60 seconds.');
 
-function shotConfig(settings, input, duration) {
+let flagFocus;
+try {
+  flagFocus = (o.focus ?? []).map(focusTuple);
+} catch (err) {
+  fail(err.message);
+}
+
+function shotConfig(settings, input, duration, rawFocus = flagFocus, label = 'Focus') {
+  let focus;
+  try {
+    focus = normalizeFocus(rawFocus, duration, label);
+  } catch (err) {
+    fail(err.message);
+  }
   return {
+    focus,
     preset: settings.preset,
     device: settings.device,
     finish: settings.finish,
@@ -214,7 +231,7 @@ function readReel(file) {
   if (!Array.isArray(spec.scenes) || spec.scenes.length < 2 || spec.scenes.length > 8) fail('Reel scenes must be an array of 2 to 8 scenes.');
 
   const choices = { preset: Object.keys(PRESETS), device: DEVICES, bg: BACKDROPS, finish: FINISHES };
-  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration'];
+  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus'];
   const folder = dirname(resolve(file));
   const scenes = spec.scenes.map((scene, i) => {
     const label = `Scene ${i + 1}`;
@@ -246,7 +263,7 @@ function readReel(file) {
     }
     const seconds = scene.duration === undefined ? (o.duration ? duration : PRESETS[settings.preset].duration) : scene.duration;
     if (typeof seconds !== 'number' || !(seconds > 0 && seconds <= 60)) fail(`${label} duration must be a number greater than 0 and at most 60 seconds.`);
-    return { input, config: shotConfig(settings, input, seconds) };
+    return { input, config: shotConfig(settings, input, seconds, scene.focus, `${label} focus`) };
   });
   return { scenes, transition };
 }

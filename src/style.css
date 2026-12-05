@@ -752,6 +752,22 @@ input[type='range']::-moz-range-thumb {
 }
 
 /* fields */
+.frame.picking { cursor: crosshair; }
+.focus-row {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
+  align-items: end;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.focus-row label, #focus-placement label {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.focus-row .btn { padding-inline: 4px; font-variant-numeric: tabular-nums; }
+#focus-placement .row { margin: 10px 0; }
+
 .field + .field {
   margin-top: 12px;
 }

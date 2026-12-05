@@ -259,6 +259,9 @@ export abstract class Device extends THREE.Group {
   /** Width / height of the visible display. */
   abstract readonly screenAspect: number;
   protected screen!: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  get screenMesh() {
+    return this.screen;
+  }
   /** Rough bounding radius, used by presets to frame shots. */
   abstract readonly size: number;
   /** Half-extents (x, y) of the device as seen from the front, for tight framing. */

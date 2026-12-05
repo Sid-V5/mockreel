@@ -207,7 +207,8 @@ export async function renderReel(
     const dipIn = i > 0 && color === null ? null : previousColor;
     const dipOut = i < scenes.length - 1 ? color : undefined;
     try {
-      stage.configure(config);
+      // Older scene configs omit focus. A cut must release the outgoing scene's zooms.
+      stage.configure({ ...config, focus: config.focus === undefined ? [] : config.focus });
       stage.setSource(await loadSource());
       offset += await render(config.duration, total, offset, dipIn, dipOut);
     } finally {

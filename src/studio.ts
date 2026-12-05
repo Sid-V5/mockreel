@@ -12,6 +12,7 @@
  *  - Shot thumbnails come from a second, low-cost Stage during idle time.
  */
 import { REPO_URL } from './config';
+import { focusTuple, normalizeFocus } from '../cli/focus.mjs';
 import { BACKDROPS, getBackdrop, isCustomColor } from './engine/backdrops';
 import { FINISH_LIST, type DeviceKind, type Finish } from './engine/devices';
 import { canExportInBrowser, exportPng, exportVideo, supportsVideo } from './engine/exporter';
@@ -137,6 +138,7 @@ const stageConfig = (s: State): StageConfig => ({
   duration: s.duration,
   layout: s.layout,
   zoom: s.zoom,
+  focus: s.focus,
 });
 
 function imageSize(img: CanvasImageSource): [number, number] {
@@ -193,7 +195,7 @@ async function fontsReady() {
   await Promise.race([document.fonts.load('600 16px "Archivo Variable"'), new Promise((r) => setTimeout(r, 1500))]).catch(() => {});
 }
 
-function readHash(): Partial<State> {
+function readHash(report: (message: string) => void): Partial<State> {
   const q = new URLSearchParams(location.hash.slice(1));
   const s: Partial<State> = {};
   const shot = q.get('shot');
@@ -212,6 +214,15 @@ function readHash(): Partial<State> {
   if (url !== null) s.url = url.slice(0, 60);
   const len = Number(q.get('len'));
   if (len >= MIN_LEN && len <= MAX_LEN) s.duration = Math.round(len * 2) / 2;
+  const focus = q.getAll('focus');
+  if (focus.length) {
+    s.duration ??= getPreset(s.preset ?? DEFAULTS.preset).duration;
+    try {
+      s.focus = normalizeFocus(focus.map(focusTuple), s.duration);
+    } catch (err) {
+      report(errorText(err));
+    }
+  }
   const layout = q.get('layout');
   if (TITLE_LAYOUTS.includes(layout as TitleLayout)) s.layout = layout as TitleLayout;
   const zoom = Number(q.get('zoom'));
@@ -532,6 +543,19 @@ function template() {
       <div class="label spaced"><span>Zoom</span><button class="value reset" type="button" data-ref="zoomValue" data-tip="Reset zoom"></button></div>
       <input type="range" data-ref="zoom" min="${MIN_ZOOM}" max="${MAX_ZOOM}" step="0.01" aria-label="Zoom">
     </section>
+    <section class="group" aria-labelledby="g-focus">
+      <h2 id="g-focus">Focus</h2>
+      <div data-ref="focusList"></div>
+      <button type="button" class="btn raised" data-ref="addFocus" aria-expanded="false" aria-controls="focus-placement">Add at playhead</button>
+      <form id="focus-placement" data-ref="placement" hidden>
+        <p class="hint" role="status">Click the device screen or enter a point measured from its top left.</p>
+        <div class="row">
+          <label class="field">X (%)<input class="input" name="x" type="number" min="0" max="100" step="any" value="50" required></label>
+          <label class="field">Y (%)<input class="input" name="y" type="number" min="0" max="100" step="any" value="50" required></label>
+        </div>
+        <button class="btn raised" type="submit">Place zoom</button>
+      </form>
+    </section>
     <section class="group" aria-labelledby="g-bg">
       <h2 id="g-bg">Backdrop <span class="value" data-ref="bgName"></span></h2>
       <div class="swatches" role="radiogroup" aria-label="Backdrop" data-ref="bg">
@@ -618,6 +642,9 @@ function refs(root: HTMLElement) {
     finish: get('finish'),
     finishName: get('finishName'),
     bg: get('bg'),
+    focusList: get('focusList'),
+    addFocus: get<HTMLButtonElement>('addFocus'),
+    placement: get<HTMLFormElement>('placement'),
     bgName: get('bgName'),
     customBg: get('customBg'),
     bgColor: get<HTMLInputElement>('bgColor'),
@@ -647,7 +674,8 @@ function refs(root: HTMLElement) {
 export async function mountStudio(root: HTMLElement) {
   root.innerHTML = template();
   const $ = refs(root);
-  const state: State = { ...DEFAULTS, ...readHash() };
+  const toast = toaster($.toasts);
+  const state: State = { ...DEFAULTS, ...readHash((message) => toast(message, 'error')) };
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lengthTouched = state.duration !== getPreset(state.preset).duration;
   let aspectTouched = new URLSearchParams(location.hash.slice(1)).has('ar');
@@ -659,7 +687,6 @@ export async function mountStudio(root: HTMLElement) {
   $.url.value = state.url;
 
   const hideTip = tooltips($.tip);
-  const toast = toaster($.toasts);
   const showMessage = (text: string | null) => {
     $.msg.hidden = !text;
     $.msg.textContent = text ?? '';
@@ -683,6 +710,7 @@ export async function mountStudio(root: HTMLElement) {
 
   let t = 0;
   let playing = false;
+  let placingAt: number | null = null;
   let lastNow = 0;
   let lastLive = 0; // when the paused preview last drew sharp; refinement waits for scrubbing to settle
   let dirty = true;
@@ -782,6 +810,7 @@ export async function mountStudio(root: HTMLElement) {
   };
 
   function setPlaying(on: boolean) {
+    if (on && placingAt !== null) setPlacement(null);
     if (on === playing) return;
     playing = on;
     lastNow = 0;
@@ -801,6 +830,7 @@ export async function mountStudio(root: HTMLElement) {
   }
 
   function seekFrame(f: number) {
+    if (placingAt !== null) setPlacement(null);
     t = clamp(Math.round(f), 0, totalFrames() - 1) / state.fps;
     lastNow = 0;
     requestRender();
@@ -916,6 +946,15 @@ export async function mountStudio(root: HTMLElement) {
       ctx.fillStyle = major ? '#585858' : '#404040';
       ctx.fillRect(x, major ? 23 : 25, 1, major ? 5 : 3);
     }
+    ctx.fillStyle = '#ddd';
+    for (const z of state.focus) {
+      const x = inset + (scrubW - inset * 2) * Math.min(1, z.at * state.fps / Math.max(1, max));
+      ctx.beginPath();
+      ctx.moveTo(x - 3, 4);
+      ctx.lineTo(x + 3, 4);
+      ctx.lineTo(x, 9);
+      ctx.fill();
+    }
   }
 
   // -------------------------------------------------------------- controls
@@ -970,11 +1009,17 @@ export async function mountStudio(root: HTMLElement) {
 
   function update(patch: Partial<State>) {
     const prev = { ...state };
+    if (patch.duration !== undefined && state.focus.some(z => z.at >= patch.duration!)) {
+      toast('Remove later focus zooms before shortening the clip past them.', 'error');
+      delete patch.duration;
+    }
     Object.assign(state, patch);
     const changed = (k: keyof State) => prev[k] !== state[k];
     stage.configure(stageConfig(state));
     if (changed('aspect')) layout();
     if (changed('duration') || changed('fps')) syncTimeline();
+    if (changed('focus')) drawTicks();
+    if (placingAt !== null) setPlacement(null);
     if (changed('device') || changed('finish') || changed('background') || changed('zoom') || (changed('url') && state.device === 'browser')) {
       scheduleThumbs();
     }
@@ -1040,7 +1085,8 @@ export async function mountStudio(root: HTMLElement) {
     put('url', state.url, DEFAULTS.url);
     put('layout', state.layout, DEFAULTS.layout);
     put('zoom', state.zoom, DEFAULTS.zoom);
-    if (lengthTouched) put('len', state.duration, getPreset(state.preset).duration);
+    for (const z of state.focus) q.append('focus', [z.at, z.x, z.y, z.scale, z.hold].join(','));
+    if (lengthTouched || state.focus.length) put('len', state.duration, getPreset(state.preset).duration);
     if (aspectTouched) put('ar', state.aspect, '');
     put('res', state.res, DEFAULTS.res);
     put('fps', state.fps, DEFAULTS.fps);
@@ -1094,7 +1140,7 @@ export async function mountStudio(root: HTMLElement) {
     thumbBusy = true;
     whenIdle(async () => {
       const p = PRESETS[i];
-      ts.configure({ ...stageConfig(state), preset: p.id, title: '', subtitle: '', duration: p.duration });
+      ts.configure({ ...stageConfig(state), preset: p.id, title: '', subtitle: '', duration: p.duration, focus: [] });
       await ts.warm(); // a new cast compiles off the main thread instead of stalling playback
       await ts.renderExact(p.still * p.duration);
       const ctx = thumbCtx[i];
@@ -1333,8 +1379,74 @@ export async function mountStudio(root: HTMLElement) {
   });
 
   $.play.addEventListener('click', () => setPlaying(!playing));
-  $.frame.addEventListener('click', () => {
-    if (!exporting) setPlaying(!playing);
+  function setPlacement(at: number | null) {
+    placingAt = at;
+    $.frame.classList.toggle('picking', at !== null);
+    $.placement.hidden = at === null;
+    $.addFocus.setAttribute('aria-expanded', String(at !== null));
+    $.addFocus.textContent = at === null ? 'Add at playhead' : 'Cancel placement';
+    $.placement.reset();
+  }
+
+  function renderFocusList() {
+    $.focusList.innerHTML = state.focus.map((z, i) => `
+      <div class="focus-row" data-index="${i}">
+        <button class="btn quiet" type="button" data-seek aria-label="Seek to focus ${i + 1} at ${z.at} seconds">${fmtTime(z.at)}</button>
+        <label>Scale<input class="input" data-field="scale" type="number" step="any" min="1.5" max="4" required value="${z.scale}" aria-label="Focus ${i + 1} scale"></label>
+        <label>Hold (s)<input class="input" data-field="hold" type="number" step="any" min="0" required value="${z.hold}" aria-label="Focus ${i + 1} hold in seconds"></label>
+        <button class="icon-btn" type="button" data-remove aria-label="Remove focus ${i + 1}" title="Remove zoom">×</button>
+      </div>`).join('');
+  }
+
+  function placePoint(x: number, y: number) {
+    if (placingAt === null) return;
+    const focus = normalizeFocus([...state.focus, { at: placingAt, x, y }], state.duration);
+    update({ focus });
+    renderFocusList();
+    $.addFocus.focus();
+  }
+
+  $.addFocus.addEventListener('click', () => {
+    setPlaying(false);
+    setPlacement(placingAt === null ? t : null);
+  });
+  $.placement.addEventListener('submit', e => {
+    e.preventDefault();
+    const point = new FormData($.placement);
+    placePoint(Number(point.get('x')) / 100, Number(point.get('y')) / 100);
+  });
+  $.focusList.addEventListener('change', e => {
+    const input = e.target;
+    if (!(input instanceof HTMLInputElement)) return;
+    const index = Number(input.closest<HTMLElement>('.focus-row')!.dataset.index);
+    const field = input.dataset.field as 'hold' | 'scale';
+    if (!input.reportValidity()) {
+      input.value = String(state.focus[index][field]);
+      return;
+    }
+    update({ focus: state.focus.map((z, i) => i === index ? { ...z, [field]: input.valueAsNumber } : z) });
+  });
+  $.focusList.addEventListener('click', e => {
+    const button = (e.target as HTMLElement).closest('button');
+    if (!button) return;
+    const index = Number(button.closest<HTMLElement>('.focus-row')!.dataset.index);
+    if (button.hasAttribute('data-seek')) {
+      setPlaying(false);
+      seekFrame(state.focus[index].at * state.fps);
+    } else {
+      update({ focus: state.focus.filter((_, i) => i !== index) });
+      renderFocusList();
+      $.addFocus.focus();
+    }
+  });
+  $.frame.addEventListener('click', e => {
+    if (exporting) return;
+    if (placingAt === null) return setPlaying(!playing);
+    const rect = $.gl.getBoundingClientRect();
+    const point = stage.pickScreen(placingAt, (e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height);
+    // A thousandth of the screen is finer than a pixel and keeps share links short.
+    if (point) placePoint(Math.round(point.x * 1000) / 1000, Math.round(point.y * 1000) / 1000);
+    else toast('Click the visible screen of the main device.');
   });
 
   let resumeAfterScrub = false;
@@ -1415,6 +1527,11 @@ export async function mountStudio(root: HTMLElement) {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && placingAt !== null) {
+      setPlacement(null);
+      $.addFocus.focus();
+      return;
+    }
     const mod = isMac ? e.metaKey : e.ctrlKey;
     const key = e.key.toLowerCase();
     if (mod && !e.altKey && !e.shiftKey && key === 'e') {
@@ -1436,6 +1553,7 @@ export async function mountStudio(root: HTMLElement) {
     const onRange = e.target instanceof HTMLInputElement && e.target.type === 'range';
     switch (e.key) {
       case ' ':
+        if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         setPlaying(!playing);
         return;
@@ -1477,6 +1595,7 @@ export async function mountStudio(root: HTMLElement) {
   // -------------------------------------------------------------- start
 
   syncControls();
+  renderFocusList();
   syncTimeline();
   showMedia();
   // Compile shaders in parallel instead of freezing the page on the first frame. The main
