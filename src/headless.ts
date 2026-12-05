@@ -1,8 +1,27 @@
 // Headless API used by the CLI (`?headless`). Playwright drives these calls.
-import { exportVideo, supportsVideo, type VideoFormat } from './engine/exporter';
+import { exportReel, exportVideo, renderReel, supportsVideo, type ReelScene, type ReelTransition, type VideoFormat } from './engine/exporter';
 import { FramesSource, ImageSource, VideoSource } from './engine/media';
 import { PRESETS } from './engine/presets';
 import { Stage, type StageConfig } from './engine/stage';
+
+type FrameFormat = 'png' | 'jpeg';
+type FramesMedia = { kind: 'frames'; base: string; count: number; fps: number; ext: string };
+type ReelMedia = { kind: 'demo' } | { kind: 'image'; url: string } | { kind: 'video'; url: string } | FramesMedia;
+interface ReelRequest {
+  scenes: { config: StageConfig; media: ReelMedia }[];
+  fps: number;
+  transition?: ReelTransition;
+}
+interface EncodeOptions {
+  format: VideoFormat;
+  fps: number;
+  alpha: boolean;
+}
+interface EncodeResult {
+  bytes: number;
+  chunks: number;
+  ms: number;
+}
 
 export interface HeadlessApi {
   ready: true;
@@ -13,7 +32,7 @@ export interface HeadlessApi {
   loadImage(url: string): Promise<void>;
   loadVideo(url: string): Promise<{ duration: number; width: number; height: number }>;
   /** Render time t and return the frame as base64 (png keeps alpha). */
-  frame(t: number, format: 'png' | 'jpeg'): Promise<string>;
+  frame(t: number, format: FrameFormat): Promise<string>;
   /** Whether the in-page encoder can produce this format at the current size. */
   canEncode(format: VideoFormat, fps: number, alpha: boolean): Promise<boolean>;
   /**
@@ -21,7 +40,10 @@ export interface HeadlessApi {
    * available). Progress goes to window.__mockreelProgress if the CLI exposed it.
    * The file stays in the page; fetch it with readChunk.
    */
-  encode(opts: { format: VideoFormat; fps: number; duration: number; alpha: boolean }): Promise<{ bytes: number; chunks: number; ms: number }>;
+  encode(opts: EncodeOptions & { duration: number }): Promise<EncodeResult>;
+  encodeReel(opts: ReelRequest & EncodeOptions): Promise<EncodeResult>;
+  /** Send composited reel frames to the CLI's ffmpeg pipe. */
+  streamReel(opts: ReelRequest & { format: FrameFormat }): Promise<void>;
   readChunk(i: number): Promise<string>;
 }
 
@@ -40,6 +62,13 @@ function toBase64(blob: Blob): Promise<string> {
   });
 }
 
+async function readFrame(canvas: HTMLCanvasElement, format: FrameFormat) {
+  const blob = await new Promise<Blob>((res, rej) =>
+    canvas.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode the frame.'))), format === 'png' ? 'image/png' : 'image/jpeg', 0.95),
+  );
+  return toBase64(blob);
+}
+
 export async function mountHeadless() {
   document.body.innerHTML = '';
   document.body.style.margin = '0';
@@ -53,7 +82,50 @@ export async function mountHeadless() {
   const ctx = comp.getContext('2d')!;
   let size = { width: 1920, height: 1080 };
   let result: Blob | null = null;
-  const host = window as unknown as { __mockreelProgress?: (done: number, total: number) => void; mockreel: HeadlessApi };
+  const host = window as unknown as {
+    __mockreelProgress?: (done: number, total: number) => void;
+    __mockreelDecodeVideo?: (index: number) => Promise<FramesMedia>;
+    __mockreelWriteFrame?: (frame: string) => Promise<void>;
+    mockreel: HeadlessApi;
+  };
+
+  function reelScenes(scenes: ReelRequest['scenes']): ReelScene[] {
+    return scenes.map(({ config, media }, index) => ({
+      config,
+      async loadSource() {
+        try {
+          if (media.kind === 'demo') return null;
+          if (media.kind === 'image') return await ImageSource.fromUrl(media.url);
+          if (media.kind === 'video') {
+            try {
+              return await VideoSource.fromUrl(media.url, { preview: false });
+            } catch (err) {
+              if (!host.__mockreelDecodeVideo) throw err;
+              const { base, count, fps, ext } = await host.__mockreelDecodeVideo(index);
+              return await FramesSource.load(base, count, fps, ext);
+            }
+          }
+          const { base, count, fps, ext } = media;
+          return await FramesSource.load(base, count, fps, ext);
+        } catch (err) {
+          throw new Error(`Scene ${index + 1} input: ${err instanceof Error ? err.message : err}`);
+        }
+      },
+    }));
+  }
+
+  async function encode(render: (onProgress: (done: number, total: number) => void) => Promise<Blob>): Promise<EncodeResult> {
+    result = null;
+    const started = performance.now();
+    let shown = -1;
+    result = await render((done, total) => {
+      const pct = Math.floor((done / total) * 100);
+      if (pct === shown) return;
+      shown = pct;
+      void host.__mockreelProgress?.(done, total);
+    });
+    return { bytes: result.size, chunks: Math.ceil(result.size / CHUNK), ms: performance.now() - started };
+  }
 
   const api: HeadlessApi = {
     ready: true,
@@ -90,32 +162,21 @@ export async function mountHeadless() {
         ctx.clearRect(0, 0, comp.width, comp.height);
       }
       stage.composite(ctx);
-      const blob = await new Promise<Blob>((res, rej) =>
-        comp.toBlob((b) => (b ? res(b) : rej(new Error('Could not encode the frame.'))), format === 'png' ? 'image/png' : 'image/jpeg', 0.95),
-      );
-      return toBase64(blob);
+      return readFrame(comp, format);
     },
     canEncode(format, fps, alpha) {
       return supportsVideo(format, size.width, size.height, fps, alpha);
     },
-    async encode({ format, fps, duration, alpha }) {
-      result = null;
-      const started = performance.now();
-      let shown = -1;
-      result = await exportVideo(stage, {
-        ...size,
-        fps,
-        duration,
-        format,
-        alpha,
-        onProgress(done, total) {
-          const pct = Math.floor((done / total) * 100);
-          if (pct === shown) return;
-          shown = pct;
-          void host.__mockreelProgress?.(done, total);
-        },
-      });
-      return { bytes: result.size, chunks: Math.ceil(result.size / CHUNK), ms: performance.now() - started };
+    encode(opts) {
+      return encode((onProgress) => exportVideo(stage, { ...size, ...opts, onProgress }));
+    },
+    encodeReel({ scenes, ...opts }) {
+      return encode((onProgress) => exportReel(stage, reelScenes(scenes), { ...size, ...opts, onProgress }));
+    },
+    streamReel({ scenes, format, ...opts }) {
+      const write = host.__mockreelWriteFrame;
+      if (!write) throw new Error('No reel frame sink is connected.');
+      return renderReel(stage, reelScenes(scenes), opts, ctx, format === 'png', async () => write(await readFrame(comp, format)));
     },
     async readChunk(i) {
       if (!result) throw new Error('Nothing has been encoded yet.');

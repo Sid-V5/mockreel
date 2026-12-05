@@ -151,15 +151,20 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement> {
   v.crossOrigin = 'anonymous';
   v.src = url;
   return new Promise((res, rej) => {
-    const timer = setTimeout(() => rej(new Error('timeout')), 15_000);
+    const fail = (reason: string) => {
+      clearTimeout(timer);
+      v.onloadeddata = v.onerror = null;
+      v.removeAttribute('src');
+      v.load();
+      rej(new Error(reason));
+    };
+    const timer = setTimeout(() => fail('timeout'), 15_000);
     v.onloadeddata = () => {
       clearTimeout(timer);
+      v.onloadeddata = v.onerror = null;
       res(v);
     };
-    v.onerror = () => {
-      clearTimeout(timer);
-      rej(new Error('decode'));
-    };
+    v.onerror = () => fail('decode');
   });
 }
 
@@ -186,6 +191,7 @@ export class VideoSource implements ScreenSource {
 
   private constructor(
     private video: HTMLVideoElement | null,
+    private input: InstanceType<Mediabunny['Input']> | null,
     private track: VideoTrack,
     private mb: Mediabunny | null,
     readonly width: number,
@@ -221,13 +227,14 @@ export class VideoSource implements ScreenSource {
   /** `preview: false` skips the <video> element (headless rendering). */
   static async fromBlob(blob: Blob, { preview = true } = {}): Promise<VideoSource> {
     let mb: Mediabunny | null = null;
+    let input: InstanceType<Mediabunny['Input']> | null = null;
     let track: VideoTrack = null;
     let width = 0;
     let height = 0;
     let duration = Infinity;
     try {
       mb = await import('mediabunny');
-      const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(blob) });
+      input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(blob) });
       track = await input.getPrimaryVideoTrack();
       if (track && (await track.canDecode())) {
         width = track.displayWidth;
@@ -239,23 +246,29 @@ export class VideoSource implements ScreenSource {
     } catch {
       track = null;
     }
+    if (!track) {
+      input?.dispose();
+      input = null;
+    }
     let video: HTMLVideoElement | null = null;
     if (preview || !track) {
+      const url = URL.createObjectURL(blob);
       try {
-        video = await loadVideoElement(URL.createObjectURL(blob));
+        video = await loadVideoElement(url);
         if (!track) {
           width = video.videoWidth;
           height = video.videoHeight;
           duration = video.duration;
         }
       } catch {
+        URL.revokeObjectURL(url);
         video = null;
       }
     }
     if (!track && !video) {
       throw new Error('This browser can’t decode that video. Use MP4 (H.264) or WebM, or render it with the CLI.');
     }
-    return new VideoSource(video, track, track ? mb : null, width, height, Number.isFinite(duration) && duration > 0 ? duration : Infinity);
+    return new VideoSource(video, input, track, track ? mb : null, width, height, Number.isFinite(duration) && duration > 0 ? duration : Infinity);
   }
 
   static async fromUrl(url: string, opts?: { preview?: boolean }) {
@@ -316,7 +329,7 @@ export class VideoSource implements ScreenSource {
   }
 
   endExport() {
-    void this.frames?.return();
+    void this.frames?.return().catch(() => {});
     this.frames = null;
     this.frameReady = true;
   }
@@ -330,6 +343,8 @@ export class VideoSource implements ScreenSource {
   dispose() {
     this.disposed = true;
     this.endExport();
+    // Closing the input releases its decoder even when the reel stops midway through a source.
+    this.input?.dispose();
     if (this.video) {
       this.video.pause();
       URL.revokeObjectURL(this.video.src);

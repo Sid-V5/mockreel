@@ -9,7 +9,7 @@
 // or when the browser can't decode or encode a format.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -42,6 +42,7 @@ const ASPECTS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5]
 const QUALITIES = { '720p': 720, '1080p': 1080, '1440p': 1440, '4k': 2160 };
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
 const OUT_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.png'];
+const REEL_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.webp'];
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (code) => (s) => (color ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -53,6 +54,7 @@ ${c.bold('mockreel')}: 3D launch videos from screen recordings
 
 ${c.bold('Usage')}
   mockreel <input> [options]   input: a video, an image, an http(s) URL, or "demo"
+  mockreel reel <file.json> [options]   render 2 to 8 scenes into one video
   mockreel presets             list the camera shots
   mockreel skill [dir]         install the agent skill in dir ${c.dim('(~/.claude/skills)')}
 
@@ -81,12 +83,20 @@ ${c.bold('Options')}
   -v, --version
   -h, --help
 
+${c.bold('Reels')}
+  JSON: { "transition": "cut", "scenes": [{ "input": "demo" }, { "input": "shot.png", "preset": "hero" }] }
+  Transition: cut (default) or dip. Scene paths are relative to the JSON file.
+  Scene fields: input (required), preset, device, bg, finish, title, subtitle, duration (seconds).
+  Shot flags supply defaults for omitted fields. Output aspect defaults to the first scene's device.
+  Reel outputs: ${list(REEL_EXT)}. Default: mockreel-reel.mp4 (WebM if any scene is transparent).
+
 ${c.bold('Examples')}
   mockreel demo
   mockreel https://yourapp.com --preset hero --bg white
   mockreel recording.mov -p duo -b cobalt -t "Introducing Northwind" -o launch.mp4
   mockreel screenshot.png -d phone -p flip -a 9:16 -o reel.mp4
   mockreel clip.mp4 -b transparent -o overlay.webm
+  mockreel reel launch.json --fps 30 -o launch.mp4
 `;
 
 function fail(msg) {
@@ -155,9 +165,9 @@ if (positionals[0] === 'skill') {
 
 // ---------------------------------------------------------------- validate
 
-const input = positionals[0];
-const isUrl = /^https?:\/\//i.test(input);
-const isDemo = input === 'demo';
+const reel = positionals[0] === 'reel';
+const isUrl = (input) => /^https?:\/\//i.test(input);
+if (reel && positionals.length !== 2) fail('Usage: mockreel reel <file.json> [options].');
 if (!(o.preset in PRESETS)) fail(`Unknown shot "${o.preset}". Try one of: ${list(Object.keys(PRESETS))}.`);
 if (!DEVICES.includes(o.device)) fail(`Unknown device "${o.device}". Try one of: ${list(DEVICES)}.`);
 if (isHex(o.bg)) o.bg = `#${o.bg.replace('#', '').toLowerCase()}`;
@@ -165,12 +175,86 @@ else if (!BACKDROPS.includes(o.bg)) fail(`Unknown backdrop "${o.bg}". Try one of
 if (!LAYOUTS.includes(o.layout)) fail(`--layout must be one of: ${list(LAYOUTS)}.`);
 const zoom = Number(o.zoom);
 if (!(zoom >= 0.8 && zoom <= 1.25)) fail('--zoom must be between 0.8 and 1.25.');
-o.aspect ??= o.device === 'phone' ? '9:16' : '16:9';
 if (!FINISHES.includes(o.finish)) fail(`Unknown finish "${o.finish}". Try one of: ${list(FINISHES)}.`);
 const fps = Number(o.fps);
 if (!(fps >= 1 && fps <= 120)) fail('--fps must be between 1 and 120.');
 const duration = o.duration ? Number(o.duration) : PRESETS[o.preset].duration;
 if (!(duration > 0 && duration <= 60)) fail('--duration must be between 0 and 60 seconds.');
+
+function shotConfig(settings, input, duration) {
+  return {
+    preset: settings.preset,
+    device: settings.device,
+    finish: settings.finish,
+    background: settings.bg,
+    title: settings.title,
+    subtitle: settings.subtitle,
+    layout: o.layout,
+    zoom,
+    url: o.address ?? (isUrl(input) && URL.canParse(input) ? new URL(input).host : 'yourapp.com'),
+    duration,
+  };
+}
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function readReel(file) {
+  let spec;
+  try {
+    spec = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    fail(`Could not read reel JSON "${file}": ${e.message}`);
+  }
+  if (!isObject(spec)) fail('Reel JSON must be an object with a scenes array and an optional transition.');
+  for (const field of Object.keys(spec)) {
+    if (field !== 'transition' && field !== 'scenes') fail(`Reel field "${field}" is unknown. Use transition or scenes.`);
+  }
+  const transition = spec.transition === undefined ? 'cut' : spec.transition;
+  if (transition !== 'cut' && transition !== 'dip') fail('Reel transition must be "cut" or "dip".');
+  if (!Array.isArray(spec.scenes) || spec.scenes.length < 2 || spec.scenes.length > 8) fail('Reel scenes must be an array of 2 to 8 scenes.');
+
+  const choices = { preset: Object.keys(PRESETS), device: DEVICES, bg: BACKDROPS, finish: FINISHES };
+  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration'];
+  const folder = dirname(resolve(file));
+  const scenes = spec.scenes.map((scene, i) => {
+    const label = `Scene ${i + 1}`;
+    if (!isObject(scene)) fail(`${label} must be an object with an input.`);
+    for (const field of Object.keys(scene)) {
+      if (!fields.includes(field)) fail(`${label} field "${field}" is unknown. Use ${list(fields)}.`);
+    }
+    let { input } = scene;
+    if (typeof input !== 'string' || !input.trim()) fail(`${label} input must be a file path, an HTTP(S) URL, or "demo".`);
+    if (isUrl(input)) {
+      if (!URL.canParse(input)) fail(`${label} input must be a valid HTTP(S) URL.`);
+    } else if (input !== 'demo') {
+      input = resolve(folder, input);
+      try {
+        if (!statSync(input).isFile()) fail(`${label} input must point to a file: ${input}`);
+      } catch (err) {
+        fail(`${label} input could not be opened: ${err.message}`);
+      }
+    }
+    const settings = { ...o, ...scene };
+    for (const [field, allowed] of Object.entries(choices)) {
+      const value = settings[field];
+      const hex = field === 'bg' && typeof value === 'string' && isHex(value);
+      if (hex) settings.bg = `#${value.replace('#', '').toLowerCase()}`;
+      else if (!allowed.includes(value)) fail(`${label} ${field} must be one of: ${list(allowed)}${field === 'bg' ? ', or a hex color like "#1d3b2a"' : ''}.`);
+    }
+    for (const field of ['title', 'subtitle']) {
+      if (typeof settings[field] !== 'string') fail(`${label} ${field} must be a string.`);
+    }
+    const seconds = scene.duration === undefined ? (o.duration ? duration : PRESETS[settings.preset].duration) : scene.duration;
+    if (typeof seconds !== 'number' || !(seconds > 0 && seconds <= 60)) fail(`${label} duration must be a number greater than 0 and at most 60 seconds.`);
+    return { input, config: shotConfig(settings, input, seconds) };
+  });
+  return { scenes, transition };
+}
+
+const { scenes, transition } = reel
+  ? readReel(positionals[1])
+  : { scenes: [{ input: positionals[0], config: shotConfig(o, positionals[0], duration) }] };
+o.aspect ??= scenes[0].config.device === 'phone' ? '9:16' : '16:9';
 
 let width;
 let height;
@@ -190,12 +274,13 @@ width -= width % 2; // H.264 and yuv420p need even dimensions
 height -= height % 2;
 if (width < 16 || height < 16 || width > 8192 || height > 8192) fail('Output size must be between 16 and 8192 pixels on each side.');
 
-const transparent = o.bg === 'transparent';
-const out = resolve(o.out ?? `mockreel-${o.preset}.${transparent ? 'webm' : 'mp4'}`);
+const transparent = scenes.some(({ config }) => config.background === 'transparent');
+const out = resolve(o.out ?? `mockreel-${reel ? 'reel' : o.preset}.${transparent ? 'webm' : 'mp4'}`);
 const outExt = extname(out).toLowerCase();
-if (!OUT_EXT.includes(outExt)) fail(`--out must end in ${list(OUT_EXT)}.`);
+const outExtensions = reel ? REEL_EXT : OUT_EXT;
+if (!outExtensions.includes(outExt)) fail(`--out must end in ${list(outExtensions)}.`);
 if (transparent && (outExt === '.mp4' || outExt === '.gif' || outExt === '.avif')) {
-  console.warn(c.dim(`\n  Note: ${outExt.slice(1).toUpperCase()} can't hold transparency, so the backdrop renders black. Use .webm, .mov or .png to keep it.`));
+  console.warn(c.dim(`\n  Note: ${outExt.slice(1).toUpperCase()} can't hold transparency, so the backdrop renders black. Use .webm, .mov or ${reel ? '.webp' : '.png'} to keep it.`));
 }
 if (!existsSync(join(DIST, 'index.html'))) fail(`The built app is missing at ${DIST}. Run "npm run build" first.`);
 
@@ -211,7 +296,7 @@ async function ffmpeg(reason) {
   } catch {
     // optional dependency
   }
-  fail(`${reason} needs ffmpeg. Install it (winget install ffmpeg, brew install ffmpeg, or https://ffmpeg.org/download.html) and try again.`);
+  throw new Error(`${reason} needs ffmpeg. Install it (winget install ffmpeg, brew install ffmpeg, or https://ffmpeg.org/download.html) and try again.`);
 }
 
 function run(bin, args) {
@@ -266,13 +351,12 @@ const MIME = {
   '.mkv': 'video/x-matroska',
 };
 
-/** Serves the built app, the temp media folder at /__media/, and the input video at /__input. */
-function serve(mediaDir, inputFile) {
+/** Serves the built app, generated frames under /__media/, and the selected input files. */
+function serve(mediaDir, inputFiles) {
   const server = createServer((req, res) => {
     const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    let file;
-    if (path === '/__input' && inputFile) file = inputFile;
-    else {
+    let file = inputFiles.get(path);
+    if (!file) {
       const [root, rel] = path.startsWith('/__media/') ? [mediaDir, path.slice('/__media/'.length)] : [DIST, path === '/' ? 'index.html' : path.slice(1)];
       file = normalize(join(root, rel));
       if (!file.startsWith(normalize(root + sep))) file = null;
@@ -311,7 +395,8 @@ function step(label, extra = '') {
 
 const started = Date.now();
 const tmp = mkdtempSync(join(tmpdir(), 'mockreel-'));
-const framesDir = join(tmp, 'frames');
+const inputFiles = new Map();
+const frameFolder = (index) => (reel ? `scene-${index + 1}` : 'frames');
 let browser;
 let server;
 
@@ -324,38 +409,32 @@ process.on('SIGINT', () => {
   process.exit(130);
 });
 
-async function decodeWithFfmpeg(file) {
+async function decodeWithFfmpeg(file, duration, folder) {
   const bin = await ffmpeg('Decoding this video');
+  const framesDir = join(tmp, folder);
   mkdirSync(framesDir, { recursive: true });
   bar('Decoding', 0.05, basename(file));
   await run(bin, ['-v', 'error', '-i', file, '-t', String(duration + 0.5), '-vf', `fps=30,scale='min(2560,iw)':-2:flags=lanczos`, '-q:v', '2', join(framesDir, '%05d.jpg')]);
   const count = readdirSync(framesDir).filter((f) => f.endsWith('.jpg')).length;
-  if (!count) fail('Could not decode any frames from the input video.');
+  if (!count) throw new Error('Could not decode any frames from the input video.');
   step('Decoded', `${count} frames from ${basename(file)} with ffmpeg`);
-  return { kind: 'frames', count, fps: 30 };
+  return { kind: 'frames', base: `/__media/${folder}`, count, fps: 30, ext: 'jpg' };
 }
 
-try {
-  console.log(`\n  ${c.bold('mockreel')}  ${o.preset} shot, ${o.device}, ${width}×${height} at ${fps} fps, ${duration} s\n`);
-  browser = await launchBrowser();
-
-  // 1. The screen media.
-  let media = { kind: 'demo' };
-  let inputFile = null;
-  if (isDemo) {
-    step('Loaded', 'built-in demo app');
-  } else if (isUrl) {
-    mkdirSync(framesDir);
-    const portrait = o.device === 'phone';
-    const [vw, vh] = (o.viewport ?? (portrait ? '390x844' : '1440x900')).split('x').map(Number);
-    if (!(vw > 0 && vh > 0)) fail('--viewport must look like 1440x900.');
-    const ctx = await browser.newContext({
-      viewport: { width: vw, height: vh },
-      deviceScaleFactor: portrait ? 3 : vw <= 1440 ? 1.5 : 1,
-      isMobile: portrait,
-      hasTouch: portrait,
-      colorScheme: 'dark',
-    });
+async function captureUrl(input, { device, duration }, folder) {
+  const framesDir = join(tmp, folder);
+  mkdirSync(framesDir);
+  const portrait = device === 'phone';
+  const [vw, vh] = (o.viewport ?? (portrait ? '390x844' : '1440x900')).split('x').map(Number);
+  if (!(vw > 0 && vh > 0)) throw new Error('--viewport must look like 1440x900.');
+  const ctx = await browser.newContext({
+    viewport: { width: vw, height: vh },
+    deviceScaleFactor: portrait ? 3 : vw <= 1440 ? 1.5 : 1,
+    isMobile: portrait,
+    hasTouch: portrait,
+    colorScheme: 'dark',
+  });
+  try {
     const page = await ctx.newPage();
     bar('Capturing', 0, input);
     await page.goto(input, { waitUntil: 'networkidle', timeout: 45_000 }).catch(() => page.waitForLoadState('load'));
@@ -375,44 +454,56 @@ try {
       await page.screenshot({ path: join(framesDir, `${String(i + 1).padStart(5, '0')}.jpg`), type: 'jpeg', quality: 90 });
       bar('Capturing', (i + 1) / count, `${i + 1} of ${count} frames`);
     }
-    await ctx.close();
     step('Captured', `${count} frames of ${new URL(input).host}`);
-    media = { kind: 'frames', count, fps: MEDIA_FPS };
-  } else {
-    const file = resolve(input);
-    if (!existsSync(file)) fail(`Input not found: ${input}`);
-    const ext = extname(file).toLowerCase();
-    if (IMAGE_EXT.includes(ext)) {
-      const name = `screen${ext}`;
-      copyFileSync(file, join(tmp, name));
-      media = { kind: 'image', name };
-      step('Loaded', basename(file));
-    } else {
-      inputFile = file;
-      media = { kind: 'video' };
+    return { kind: 'frames', base: `/__media/${folder}`, count, fps: MEDIA_FPS, ext: 'jpg' };
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function prepareMedia({ input, config }, index) {
+  if (input === 'demo') {
+    step('Loaded', 'built-in demo app');
+    return { kind: 'demo' };
+  }
+  if (isUrl(input)) return captureUrl(input, config, frameFolder(index));
+  const file = resolve(input);
+  if (!existsSync(file)) throw new Error(`Input not found: ${input}`);
+  const url = reel ? `/__input/${index + 1}` : '/__input';
+  inputFiles.set(url, file);
+  const image = IMAGE_EXT.includes(extname(file).toLowerCase());
+  if (image) step('Loaded', basename(file));
+  return { kind: image ? 'image' : 'video', url };
+}
+
+const total = scenes.reduce((sum, { config }) => sum + Math.max(1, Math.round(config.duration * fps)), 0);
+
+try {
+  const shot = reel ? `${scenes.length}-scene reel (${transition})` : `${o.preset} shot, ${o.device}`;
+  console.log(`\n  ${c.bold('mockreel')}  ${shot}, ${width}×${height} at ${fps} fps, ${reel ? Number((total / fps).toFixed(3)) : duration} s\n`);
+  browser = await launchBrowser();
+
+  // 1. Prepare media files and captures. The browser loads them one scene at a time.
+  const prepared = [];
+  for (const [i, scene] of scenes.entries()) {
+    try {
+      prepared.push({ config: scene.config, media: await prepareMedia(scene, i) });
+    } catch (err) {
+      if (!reel) throw err;
+      throw new Error(`Scene ${i + 1} input: ${err.message}`);
     }
   }
 
   // 2. Boot the renderer.
-  server = await serve(tmp, inputFile);
+  server = await serve(tmp, inputFiles);
   const base = `http://127.0.0.1:${server.address().port}`;
   const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
   page.on('pageerror', (e) => console.error(c.err('\n  Page error: ') + e.message));
   await page.exposeFunction('__mockreelProgress', (done, total) => bar('Rendering', done / total, `${done} of ${total} frames`));
   await page.goto(`${base}/index.html?headless`);
   await page.waitForFunction(() => window.mockreel?.ready === true, null, { timeout: 30_000 });
-  const address = o.address ?? (isUrl ? new URL(input).host : 'yourapp.com');
   await page.evaluate((cfg) => window.mockreel.setup(cfg), {
-    preset: o.preset,
-    device: o.device,
-    finish: o.finish,
-    background: o.bg,
-    title: o.title,
-    subtitle: o.subtitle,
-    layout: o.layout,
-    zoom,
-    url: address,
-    duration,
+    ...(reel ? {} : prepared[0].config),
     width,
     height,
     fps,
@@ -420,20 +511,23 @@ try {
     samples: o.sharp ? 1 : outExt === '.png' ? 24 : 8,
   });
 
-  if (media.kind === 'video') {
-    bar('Loading', 0.1, basename(inputFile));
-    const info = await page.evaluate(() => window.mockreel.loadVideo('/__input')).catch(() => null);
-    if (info) {
-      step('Loaded', `${basename(inputFile)}, ${info.width}×${info.height}, decoded in the browser`);
-    } else {
-      media = await decodeWithFfmpeg(inputFile);
+  const reelRequest = reel ? { scenes: prepared, fps, transition } : null;
+  if (reel) {
+    await page.exposeFunction('__mockreelDecodeVideo', (i) => decodeWithFfmpeg(scenes[i].input, scenes[i].config.duration, frameFolder(i)));
+  } else {
+    let { media } = prepared[0];
+    if (media.kind === 'video') {
+      const file = inputFiles.get(media.url);
+      bar('Loading', 0.1, basename(file));
+      const info = await page.evaluate((url) => window.mockreel.loadVideo(url), media.url).catch(() => null);
+      if (info) step('Loaded', `${basename(file)}, ${info.width}×${info.height}, decoded in the browser`);
+      else media = await decodeWithFfmpeg(file, duration, frameFolder(0));
     }
+    if (media.kind === 'frames') await page.evaluate(({ base, count, fps, ext }) => window.mockreel.loadFrames(base, count, fps, ext), media);
+    else if (media.kind === 'image') await page.evaluate((url) => window.mockreel.loadImage(url), media.url);
   }
-  if (media.kind === 'frames') await page.evaluate(([n, f]) => window.mockreel.loadFrames('/__media/frames', n, f, 'jpg'), [media.count, media.fps]);
-  else if (media.kind === 'image') await page.evaluate((u) => window.mockreel.loadImage(u), `/__media/${media.name}`);
 
   // 3. Render.
-  const total = Math.max(1, Math.round(duration * fps));
   if (outExt === '.png') {
     const at = o.at ? Number(o.at) : Math.max(0, duration - 0.5);
     const b64 = await page.evaluate(([t]) => window.mockreel.frame(t, 'png'), [at]);
@@ -445,17 +539,19 @@ try {
     const inPage = format && !o.ffmpeg && (await page.evaluate(([f, r, a]) => window.mockreel.canEncode(f, r, a), [format, fps, alpha]).catch(() => false));
     if (inPage) {
       bar('Rendering', 0, `0 of ${total} frames`);
-      const res = await page.evaluate((opts) => window.mockreel.encode(opts), { format, fps, duration, alpha });
+      const res = reelRequest
+        ? await page.evaluate((opts) => window.mockreel.encodeReel(opts), { ...reelRequest, format, alpha })
+        : await page.evaluate((opts) => window.mockreel.encode(opts), { format, fps, duration, alpha });
       const parts = [];
       for (let i = 0; i < res.chunks; i++) parts.push(Buffer.from(await page.evaluate((n) => window.mockreel.readChunk(n), i), 'base64'));
       writeFileSync(out, Buffer.concat(parts));
       step('Rendered', `${total} frames, encoded in the browser at ${(total / (res.ms / 1000)).toFixed(0)} fps`);
     } else {
-      const bin = await ffmpeg(['.gif', '.mov', '.avif'].includes(outExt) ? `Writing ${outExt.slice(1).toUpperCase()}` : 'Encoding this format');
-      const keepAlpha = transparent && (outExt === '.webm' || outExt === '.mov');
+      const bin = await ffmpeg(format ? 'Encoding this format' : `Writing ${outExt.slice(1).toUpperCase()}`);
+      const keepAlpha = transparent && ['.webm', '.mov', '.webp'].includes(outExt);
       // ProRes is a master format and AVIF keeps smooth gradients: both get lossless PNG frames.
       // GIF quantizes to 256 colors anyway, so JPEG is fine there.
-      const frameFormat = keepAlpha || outExt === '.mov' || outExt === '.avif' ? 'png' : 'jpeg';
+      const frameFormat = keepAlpha || ['.mov', '.avif', '.webp'].includes(outExt) ? 'png' : 'jpeg';
       const enc = {
         '.mp4': ['-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'],
         '.webm': ['-c:v', 'libvpx-vp9', '-pix_fmt', keepAlpha ? 'yuva420p' : 'yuv420p', '-b:v', '0', '-crf', '22', '-row-mt', '1', '-deadline', 'good', '-cpu-used', '3'],
@@ -463,21 +559,43 @@ try {
         // Animated AVIF: AV1 in 10 bits. A tenth the size of WebP and no blocks on dark gradients.
         '.avif': ['-vf', `fps=${Math.min(fps, 30)},scale='min(${width},1600)':-2:flags=lanczos,format=yuv420p10le`, '-c:v', 'libaom-av1', '-crf', '28', '-cpu-used', '6', '-row-mt', '1', '-loop', '0'],
         '.gif': ['-vf', `fps=${Math.min(fps, 30)},scale=${Math.min(width, 960)}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`, '-loop', '0'],
+        '.webp': ['-c:v', 'libwebp_anim', '-quality', '85', '-loop', '0'],
       }[outExt];
       const ff = spawn(bin, ['-y', '-v', 'error', '-f', 'image2pipe', '-c:v', frameFormat === 'png' ? 'png' : 'mjpeg', '-framerate', String(fps), '-i', '-', ...enc, out], {
         stdio: ['pipe', 'ignore', 'pipe'],
       });
       let ffErr = '';
       ff.stderr.on('data', (d) => (ffErr += d));
-      const ffDone = new Promise((res, rej) => ff.on('close', (code) => (code === 0 ? res() : rej(new Error(`ffmpeg failed:\n${ffErr}`)))));
+      const ffDone = new Promise((res, rej) => {
+        ff.once('error', rej);
+        ff.once('close', (code) => (code === 0 ? res() : rej(new Error(`ffmpeg failed:\n${ffErr}`))));
+      });
+      ff.stdin.on('error', () => {}); // The write callback reports a failed pipe.
       const t0 = Date.now();
-      for (let i = 0; i < total; i++) {
-        const b64 = await page.evaluate(([t, f]) => window.mockreel.frame(t, f), [i / fps, frameFormat]);
-        if (!ff.stdin.write(Buffer.from(b64, 'base64'))) await new Promise((r) => ff.stdin.once('drain', r));
-        bar('Rendering', (i + 1) / total, `${i + 1} of ${total} frames, ${((i + 1) / ((Date.now() - t0) / 1000)).toFixed(1)} fps`);
+      let done = 0;
+      const writeFrame = async (b64) => {
+        await new Promise((res, rej) => ff.stdin.write(Buffer.from(b64, 'base64'), (err) => (err ? rej(err) : res())));
+        done++;
+        bar('Rendering', done / total, `${done} of ${total} frames, ${(done / ((Date.now() - t0) / 1000)).toFixed(1)} fps`);
+      };
+      async function renderFrames() {
+        if (reelRequest) {
+          await page.exposeFunction('__mockreelWriteFrame', writeFrame);
+          await page.evaluate((opts) => window.mockreel.streamReel(opts), { ...reelRequest, format: frameFormat });
+        } else {
+          for (let i = 0; i < total; i++) {
+            const b64 = await page.evaluate(([t, f]) => window.mockreel.frame(t, f), [i / fps, frameFormat]);
+            await writeFrame(b64);
+          }
+        }
       }
-      ff.stdin.end();
-      await ffDone;
+      try {
+        await Promise.race([renderFrames(), ffDone]);
+        ff.stdin.end();
+        await ffDone;
+      } finally {
+        if (ff.exitCode === null) ff.kill();
+      }
       step('Rendered', `${total} frames, encoded with ffmpeg`);
     }
   }

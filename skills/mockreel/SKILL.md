@@ -13,7 +13,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 
 - Node 20.19 or newer
 - Google Chrome or Microsoft Edge (or Chromium: `npx playwright install chromium`)
-- ffmpeg, only for `.avif`, `.gif` and `.mov` output (installed with Mockreel on most platforms)
+- ffmpeg for `.avif`, `.gif`, `.mov` and animated `.webp` output or browser codec fallback (installed with Mockreel on most platforms)
 
 ## Workflow
 
@@ -30,6 +30,11 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
    npx mockreel http://localhost:3000 -p keynote \
      -t "Introducing Acme" -s "Plan the week in one view" -o launch.mp4
    ```
+
+   For 2 to 8 scenes, write a `reel.json` with a `scenes` array and an optional
+   `transition` (`cut` or `dip`). Each scene has an `input` and can set `preset`,
+   `device`, `bg`, `finish`, `title`, `subtitle` and `duration`. Run
+   `npx mockreel reel reel.json -o launch.mp4`.
 
 3. **Check the result before reporting success.** Render stills with the same flags
    and look at them:

@@ -66,7 +66,8 @@ while the camera moves.
 You need Node 20.19 or newer and Chrome or Edge (or run `npx playwright install chromium`).
 The tool runs the studio in a headless browser, which decodes your input, renders on the
 GPU and encodes with the hardware video encoder when there is one. ffmpeg, installed
-alongside on most platforms, is only used for AVIF, GIF and MOV output.
+alongside on most platforms, handles AVIF, GIF, MOV and animated WebP output, and serves
+as a fallback when the browser cannot decode or encode a format.
 
 | Option | Values | Default |
 | --- | --- | --- |
@@ -91,6 +92,35 @@ alongside on most platforms, is only used for AVIF, GIF and MOV output.
 | `--browser` | Path to Chrome, Edge or Chromium | found automatically |
 | `--sharp` | Skip motion blur and depth of field. About 8x faster, for drafts | |
 | `--ffmpeg` | Encode with ffmpeg instead of the browser | |
+
+## Reels
+
+Make a single video from 2 to 8 scenes. Save a `reel.json` beside your media files.
+
+```json
+{
+  "transition": "cut",
+  "scenes": [
+    { "input": "calendar.mp4", "preset": "keynote", "title": "Introducing Weekday", "duration": 6 },
+    { "input": "mobile.png", "preset": "flip", "device": "phone", "bg": "sand", "duration": 5 },
+    { "input": "demo", "preset": "duo", "bg": "cobalt", "duration": 4 }
+  ]
+}
+```
+
+```bash
+npx mockreel reel reel.json -q 1080p --fps 30 -o launch.mp4
+```
+
+`input` is the only required scene field. Use a video, image, HTTP(S) page URL or `demo`.
+Relative paths are resolved from the JSON file. Each scene accepts `preset`, `device`,
+`bg`, `finish`, `title`, `subtitle` and `duration` in seconds. Omitted fields use the
+single-shot defaults, which you can override with the corresponding CLI flags. The
+first scene's device sets the default aspect for the whole reel.
+
+Omit `transition` for straight cuts, or use `"dip"` for an eight-frame fade on each side
+of a join. Dips pass through the outgoing backdrop color, or fade alpha on transparent
+scenes. Use WebM, MOV or animated WebP to keep alpha. Reels also export MP4, GIF and AVIF.
 
 ## Make a video with an agent
 

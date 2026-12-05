@@ -1,4 +1,6 @@
-import type { Stage } from './stage';
+import { getBackdrop } from './backdrops';
+import type { ScreenSource } from './media';
+import type { Stage, StageConfig } from './stage';
 
 export type VideoFormat = 'mp4' | 'webm';
 
@@ -13,6 +15,19 @@ export interface ExportOptions {
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
 }
+
+export type ReelTransition = 'cut' | 'dip';
+
+export interface ReelScene {
+  config: StageConfig;
+  /** The stage owns the source once loaded. Null uses the built-in demo. */
+  loadSource: () => Promise<ScreenSource | null>;
+}
+
+type FrameOptions = Pick<ExportOptions, 'fps' | 'onProgress' | 'signal'>;
+type FrameWriter = (timestamp: number, duration: number) => Promise<void>;
+type ReelFrameOptions = FrameOptions & { transition?: ReelTransition };
+type ReelExportOptions = Omit<ExportOptions, 'duration'> & { transition?: ReelTransition };
 
 /**
  * Give the browser a chance to paint and handle input. A message-channel task
@@ -66,17 +81,15 @@ export function supportsVideo(format: VideoFormat, width: number, height: number
   return answer;
 }
 
-/**
- * Renders every frame deterministically and encodes it on-device with
- * WebCodecs (hardware encoder when the browser has one). Mediabunny handles
- * encoder backpressure and muxing; nothing is uploaded anywhere.
- */
-export async function exportVideo(stage: Stage, opts: ExportOptions): Promise<Blob> {
+async function encodeVideo(
+  opts: Omit<ExportOptions, 'duration'>,
+  render: (ctx: CanvasRenderingContext2D, alpha: boolean, writeFrame: FrameWriter) => Promise<void>,
+): Promise<Blob> {
   if (!canExportInBrowser()) {
     throw new Error('This browser can’t encode video. Use a current Chrome, Edge, Safari or Firefox, or the CLI.');
   }
   const mb = await import('mediabunny');
-  const { width, height, fps, duration } = opts;
+  const { width, height, fps } = opts;
   const format = opts.format ?? 'mp4';
   const alpha = format === 'webm' && !!opts.alpha;
   const codec = format === 'mp4' ? 'avc' : 'vp9';
@@ -107,36 +120,113 @@ export async function exportVideo(stage: Stage, opts: ExportOptions): Promise<Bl
     alpha: alpha ? 'keep' : 'discard',
   });
   output.addVideoTrack(video, { frameRate: fps });
-  await output.start();
-
-  const total = Math.max(1, Math.round(duration * fps));
-  await stage.beginExport(fps, duration);
-  let lastYield = performance.now();
   try {
-    for (let i = 0; i < total; i++) {
-      if (performance.now() - lastYield > 24) {
-        await yieldToBrowser();
-        lastYield = performance.now();
-      }
-      if (opts.signal?.aborted) {
-        await output.cancel();
-        throw new DOMException('Export cancelled', 'AbortError');
-      }
-      await stage.renderExact(i / fps);
-      if (alpha) ctx.clearRect(0, 0, width, height);
-      else {
-        ctx.fillStyle = '#000';
-        ctx.fillRect(0, 0, width, height);
-      }
-      stage.composite(ctx);
-      await video.add(i / fps, 1 / fps);
-      opts.onProgress?.(i + 1, total);
-    }
-  } finally {
-    stage.endExport();
+    await output.start();
+    await render(ctx, alpha, (t, dt) => video.add(t, dt));
+    await output.finalize();
+  } catch (err) {
+    await output.cancel().catch(() => {});
+    throw err;
   }
-  await output.finalize();
   return new Blob([output.target.buffer!], { type: format === 'mp4' ? 'video/mp4' : 'video/webm' });
+}
+
+const frameCount = (duration: number, fps: number) => Math.max(1, Math.round(duration * fps));
+const DIP_FRAMES = 8;
+
+function checkAbort(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
+}
+
+function applyDip(ctx: CanvasRenderingContext2D, alpha: boolean, color: string | null, amount: number) {
+  // Erase the flattened frame so the device and titles fade together on clear paper.
+  if (color === null && alpha) ctx.globalCompositeOperation = 'destination-out';
+  ctx.globalAlpha = amount;
+  ctx.fillStyle = color ?? '#000';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function frameRenderer(stage: Stage, ctx: CanvasRenderingContext2D, alpha: boolean, opts: FrameOptions, writeFrame: FrameWriter) {
+  const { width, height } = ctx.canvas;
+  const { fps, signal, onProgress } = opts;
+  let lastYield = performance.now();
+  return async (duration: number, total: number, offset = 0, dipIn?: string | null, dipOut?: string | null) => {
+    const count = frameCount(duration, fps);
+    // Short scenes split their available frames between the two fades.
+    const fadeIn = dipIn === undefined ? 0 : Math.min(DIP_FRAMES, dipOut === undefined ? count : Math.ceil(count / 2));
+    const fadeOut = dipOut === undefined ? 0 : Math.min(DIP_FRAMES, count - fadeIn);
+    checkAbort(signal);
+    try {
+      await stage.beginExport(fps, duration);
+      for (let i = 0; i < count; i++) {
+        if (performance.now() - lastYield > 24) {
+          await yieldToBrowser();
+          lastYield = performance.now();
+        }
+        checkAbort(signal);
+        await stage.renderExact(i / fps);
+        if (alpha) ctx.clearRect(0, 0, width, height);
+        else {
+          ctx.fillStyle = '#000';
+          ctx.fillRect(0, 0, width, height);
+        }
+        stage.composite(ctx);
+        if (dipIn !== undefined && i < fadeIn) applyDip(ctx, alpha, dipIn, 1 - i / fadeIn);
+        if (dipOut !== undefined && i >= count - fadeOut) applyDip(ctx, alpha, dipOut, 1 - (count - 1 - i) / fadeOut);
+        await writeFrame((offset + i) / fps, 1 / fps);
+        onProgress?.(offset + i + 1, total);
+      }
+    } finally {
+      stage.endExport();
+    }
+    return count;
+  };
+}
+
+/** Render and composite reel frames in order for either encoder. */
+export async function renderReel(
+  stage: Stage,
+  scenes: readonly ReelScene[],
+  opts: ReelFrameOptions,
+  ctx: CanvasRenderingContext2D,
+  alpha: boolean,
+  writeFrame: FrameWriter,
+): Promise<void> {
+  if (scenes.length < 2 || scenes.length > 8) throw new Error('A reel needs 2 to 8 scenes.');
+  const total = scenes.reduce((sum, { config }) => sum + frameCount(config.duration, opts.fps), 0);
+  const render = frameRenderer(stage, ctx, alpha, opts, writeFrame);
+  const dip = opts.transition === 'dip';
+  let offset = 0;
+  let previousColor: string | null | undefined;
+  for (let i = 0; i < scenes.length; i++) {
+    checkAbort(opts.signal);
+    const { config, loadSource } = scenes[i];
+    const color = dip ? getBackdrop(config.background).color : undefined;
+    const dipIn = i > 0 && color === null ? null : previousColor;
+    const dipOut = i < scenes.length - 1 ? color : undefined;
+    try {
+      stage.configure(config);
+      stage.setSource(await loadSource());
+      offset += await render(config.duration, total, offset, dipIn, dipOut);
+    } finally {
+      stage.setSource(null);
+    }
+    previousColor = color;
+  }
+}
+
+/** Render a single shot at exact times and encode it on-device with WebCodecs. */
+export function exportVideo(stage: Stage, opts: ExportOptions): Promise<Blob> {
+  return encodeVideo(opts, async (ctx, alpha, writeFrame) => {
+    await frameRenderer(stage, ctx, alpha, opts, writeFrame)(opts.duration, frameCount(opts.duration, opts.fps));
+  });
+}
+
+/** Encode all scenes into one continuous video track. */
+export function exportReel(stage: Stage, scenes: readonly ReelScene[], opts: ReelExportOptions): Promise<Blob> {
+  return encodeVideo(opts, (ctx, alpha, writeFrame) => renderReel(stage, scenes, opts, ctx, alpha, writeFrame));
 }
 
 /** The frame at time t as a PNG (keeps transparency). */
