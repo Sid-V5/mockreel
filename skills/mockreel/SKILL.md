@@ -12,10 +12,19 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 ## Requirements
 
 - Node 20.19 or newer
+- The Mockreel CLI. If `mockreel` isn't on the PATH, install it with `npm install -g github:sid-v5/mockreel` (the first install builds the renderer, about a minute)
 - Google Chrome or Microsoft Edge (or Chromium: `npx playwright install chromium`)
 - ffmpeg for `.avif`, `.gif`, `.mov` and animated `.webp` output or browser codec fallback (installed with Mockreel on most platforms)
 
 ## Workflow
+
+After shipping a feature, start its public landing page or local dev server and run
+`mockreel site <url> --plan launch.json -o launch.mp4`. This directs a complete
+film with a hero, a feature tour, a responsive phone shot when available, and an end card.
+Review the video, edit the plan if needed, and replay with `mockreel reel launch.json -o revised.mp4`.
+With the stdio MCP server (`npx -y github:sid-v5/mockreel mcp`), call `render_site` with `url` and `output`.
+
+For individual shots or a reel assembled from recordings, use the workflow below.
 
 1. **Get the screen content.** In order of preference:
    - The user's running app. Start its dev server and pass the URL. Mockreel loads the
@@ -27,14 +36,14 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 2. **Render.**
 
    ```bash
-   npx mockreel http://localhost:3000 -p keynote \
+   mockreel http://localhost:3000 -p keynote \
      -t "Introducing Acme" -s "Plan the week in one view" -o launch.mp4
    ```
 
    For 2 to 8 scenes, write a `reel.json` with a `scenes` array and an optional
    `transition` (`cut` or `dip`). Each scene has an `input` and can set `preset`,
    `device`, `bg`, `finish`, `title`, `subtitle` and `duration`. Run
-   `npx mockreel reel reel.json -o launch.mp4`.
+   `mockreel reel reel.json -o launch.mp4`.
 
    Add `--music score.mp3 --sync beat` for music you have the rights to. In a reel, set `music.file` and `music.sync` to cut on beats or bars.
 
@@ -42,8 +51,8 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
    and look at them:
 
    ```bash
-   npx mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-1.png --at 2
-   npx mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-2.png
+   mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-1.png --at 2
+   mockreel http://localhost:3000 -p keynote -t "Introducing Acme" -s "Plan the week in one view" -o check-2.png
    ```
 
    `--at` picks the moment in seconds; without it the still is half a second before
@@ -72,7 +81,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 | README or docs | `-o demo.avif` (smooth and small; use `-o demo.gif --size 960x540 --fps 20` where AVIF won't play) |
 | Social image or thumbnail | `-o og.png --size 1200x630 --at 4` |
 
-- Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`npx mockreel presets` describes each)
+- Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`mockreel presets` describes each)
 - Devices: `laptop` `phone` `tablet` `browser`
 - Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`, or any `#rrggbb`
 - Finishes: `silver` (default) `graphite` `midnight` `sand`
@@ -81,7 +90,7 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 - Framing: `--zoom 0.8` to `1.25`. Pull back (below 1) if a check still shows the device touching an edge.
 - `--fps` up to 120 (default 60). `--duration` in seconds (each shot has its own default)
 
-All flags: `npx mockreel --help`.
+All flags: `mockreel --help`.
 
 ## Tips
 

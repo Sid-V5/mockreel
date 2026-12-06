@@ -4,12 +4,52 @@ Turn a screen recording into a 3D launch video. Put your app on a laptop, phone,
 or browser window, pick a camera move and export up to 4K at 120&nbsp;fps. It runs in your
 browser or from the command line, and your files never leave your device.
 
-[Open the studio](https://sid-v5.github.io/mockreel/), or run `npx mockreel demo`.
+[Open the studio](https://sid-v5.github.io/mockreel/), or install the command-line tool from GitHub:
+
+```bash
+npm install -g github:sid-v5/mockreel
+mockreel demo
+```
+
+To try it without installing, run `npx github:sid-v5/mockreel demo`. The first install builds the renderer, which takes about a minute.
 
 <picture>
   <source srcset="docs/hero.avif" type="image/avif">
   <img src="docs/hero.webp" width="880" alt="Five shots made with Mockreel: a laptop lit up in the dark, a laptop under the title Introducing Weekday, a laptop and a phone on blue, a phone beside its title on sand, and a browser window floating on gray">
 </picture>
+
+## Website to video
+
+```bash
+mockreel site https://yourapp.com -o launch.mp4
+```
+
+- Open on the site's hero and introduce it with its own title and description. The director picks a contrasting backdrop from the site's theme.
+- Follow the cursor to the primary action, push the camera in, then ease between sections with a pause to read each one. The capture hides cookie banners and suppresses click actions.
+- Show the responsive layout on a phone when it fits, then close on the title and URL. Dip between shots, or add `--music score.wav --sync beat` to place joins on the beat.
+
+Save the shots with the first render, edit the JSON, and replay it against the live page:
+
+```bash
+mockreel site https://yourapp.com --plan launch.json -o launch.mp4
+mockreel reel launch.json -o revised.mp4
+```
+
+| Website option | Effect | Default |
+| --- | --- | --- |
+| `--length` | Target film length in seconds, from 6 to 60 | 16 |
+| `--scenes` | Maximum scene count, from 3 to 5 | 5 |
+| `--no-mobile` | Omit the optional phone scene | Check for responsive layout |
+| `--no-cursor` | Omit the pointer and its click | Show a pointer when a hero action is visible |
+| `--plan file.json` | Write an editable reel alongside the render | Print the plan |
+| `--device`, `--bg`, `--title`, `--subtitle` | Set the opening device, studio paper or opening copy | Laptop, theme-derived paper and page metadata |
+
+Use the usual size, quality, fps, soundtrack and reel output options. A bare URL still makes a single scrolling shot.
+
+Directed captures warm the page's fonts and images, then sample it at 30 fps.
+Page timers, animation-frame callbacks and CSS animations advance between samples, so
+screenshot latency does not change their pace. If the timer clock is unavailable,
+the CLI reports the fallback and continues sampling CSS and animation-frame callbacks.
 
 ## What you get
 
@@ -56,12 +96,12 @@ browser can't encode the format you picked, the studio tells you before you star
 ## Make a video from the command line
 
 ```bash
-npx mockreel demo
-npx mockreel recording.mov -p duo -b cobalt -t "Introducing Northwind" -o launch.mp4
-npx mockreel https://yourapp.com -d browser -p float -b white
-npx mockreel screenshot.png -d phone -p flip -o reel.mp4
-npx mockreel screenshot.png -d phone -a 16:9 -t "Weekday on the go" -b "#1d3b2a"
-npx mockreel clip.mp4 -b transparent -o overlay.webm
+mockreel demo
+mockreel recording.mov -p duo -b cobalt -t "Introducing Northwind" -o launch.mp4
+mockreel https://yourapp.com -d browser -p float -b white
+mockreel screenshot.png -d phone -p flip -o reel.mp4
+mockreel screenshot.png -d phone -a 16:9 -t "Weekday on the go" -b "#1d3b2a"
+mockreel clip.mp4 -b transparent -o overlay.webm
 ```
 
 Give it a URL instead of a file and it records the page for you, scrolling it smoothly
@@ -110,7 +150,7 @@ GIF, AVIF and animated WebP stay silent. The soundtrack fades in when you start
 partway through a song and fades out at the end. A short song leaves silence after it ends.
 
 ```bash
-npx mockreel demo --music score.mp3 --music-start 12.5 --music-volume 0.8 --auto-start --sync bar -o launch.mp4
+mockreel demo --music score.mp3 --music-start 12.5 --music-volume 0.8 --auto-start --sync bar -o launch.mp4
 ```
 
 For a reel, put the soundtrack beside the JSON file and set `music` at the top level.
@@ -132,7 +172,7 @@ recipient supplies their own audio file.
 At 2.4 seconds, push in on the feature 72% across and 30% down the visible screen:
 
 ```bash
-npx mockreel demo -p keynote --focus 2.4,0.72,0.3 -o feature.mp4
+mockreel demo -p keynote --focus 2.4,0.72,0.3 -o feature.mp4
 ```
 
 The camera takes 0.6 seconds to move in, holds for 1.6 seconds by default, then
@@ -157,7 +197,7 @@ Make a single video from 2 to 8 scenes. Save a `reel.json` beside your media fil
 ```
 
 ```bash
-npx mockreel reel reel.json -q 1080p --fps 30 -o launch.mp4
+mockreel reel reel.json -q 1080p --fps 30 -o launch.mp4
 ```
 
 `input` is the only required scene field. Use a video, image, HTTP(S) page URL or `demo`.
@@ -167,6 +207,24 @@ array such as `[{"at":2.4,"x":0.72,"y":0.3}]`. Omitted fields use the
 single-shot defaults, which you can override with the corresponding CLI flags. The
 first scene's device sets the default aspect for the whole reel.
 
+A scene can also set `zoom` from 0.8 to 1.25 to leave room around a title or frame a tour more tightly.
+
+For a directed URL scene, `capture.viewport` gives the browser width and height in CSS pixels.
+Optional `stops` use scene fractions for `at` and document scroll offsets in pixels for `y`.
+Repeat a position to hold it. A `cursor` uses viewport fractions for its tip and a scene fraction
+for its click. The click generates a focus move after music sync sets the final scene length.
+
+```json
+{
+  "input": "https://yourapp.com", "device": "browser", "duration": 6,
+  "capture": {
+    "viewport": { "width": 1280, "height": 800 },
+    "stops": [{ "at": 0, "y": 0 }, { "at": 0.4, "y": 0 }, { "at": 0.72, "y": 740 }],
+    "cursor": { "x": 0.32, "y": 0.56, "at": 0.2 }
+  }
+}
+```
+
 Omit `transition` for straight cuts, or use `"dip"` for an eight-frame fade on each side
 of a join. Dips pass through the outgoing backdrop color, or fade alpha on transparent
 scenes. Use WebM, MOV or animated WebP to keep alpha. Reels also export MP4, GIF and AVIF.
@@ -174,13 +232,26 @@ scenes. Use WebM, MOV or animated WebP to keep alpha. Reels also export MP4, GIF
 ## Make a video with an agent
 
 ```bash
-npx mockreel skill
+mockreel skill
 ```
 
 This installs a skill in `~/.claude/skills/mockreel`. Then ask Claude Code for "a launch
 video of this app". The skill tells it how to record your running app, which shot suits
 what you're launching, and to check stills of the render before handing it over. To install
-it for one project instead, pass the folder: `npx mockreel skill .claude/skills`.
+it for one project instead, pass the folder: `mockreel skill .claude/skills`.
+
+Agents can also call `render_site`, `render_reel` and `render` through the local MCP server.
+For Claude Code:
+
+```bash
+claude mcp add mockreel -- npx -y github:sid-v5/mockreel mcp
+```
+
+For Cursor, add this server to `.cursor/mcp.json`:
+
+```json
+{ "mcpServers": { "mockreel": { "command": "npx", "args": ["-y", "github:sid-v5/mockreel", "mcp"] } } }
+```
 
 ## Shots
 
@@ -229,7 +300,7 @@ Yes. The code is MIT licensed, and the videos you make are yours, with no waterm
 the app in the samples, is made up.
 
 **How do I get a transparent video?**
-Pick the transparent backdrop and export WebM, or run `npx mockreel clip.mp4 -b transparent -o clip.webm`.
+Pick the transparent backdrop and export WebM, or run `mockreel clip.mp4 -b transparent -o clip.webm`.
 For Final Cut Pro, Premiere Pro or DaVinci Resolve, `-o clip.mov` writes ProRes 4444 with alpha.
 
 **What should I record?**

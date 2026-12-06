@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Mockreel CLI: render a 3D launch video from a recording, an image or a live URL.
-//   npx mockreel demo
-//   npx mockreel recording.mp4 --preset duo --bg cobalt --title "Northwind 2.0" -o launch.mp4
+//   mockreel demo
+//   mockreel recording.mp4 --preset duo --bg cobalt --title "Northwind 2.0" -o launch.mp4
 //
 // Fast path: the built studio runs in headless Chrome or Edge, decodes the
 // input with WebCodecs, renders every frame on the GPU and encodes in the page
@@ -12,10 +12,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { focusTuple, normalizeFocus } from './focus.mjs';
+import { clickFocus, directSite, validateCapture } from './site.mjs';
+import { captureSite } from './site-capture.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, '../dist');
@@ -56,6 +58,8 @@ ${c.bold('mockreel')}: 3D launch videos from screen recordings
 ${c.bold('Usage')}
   mockreel <input> [options]   input: a video, an image, an http(s) URL, or "demo"
   mockreel reel <file.json> [options]   render 2 to 8 scenes into one video
+  mockreel site <url> [options]   direct a website launch film
+  mockreel mcp                 serve render tools over stdio
   mockreel presets             list the camera shots
   mockreel skill [dir]         install the agent skill in dir ${c.dim('(~/.claude/skills)')}
 
@@ -87,6 +91,11 @@ ${c.bold('Options')}
       --no-scroll        capture a URL without scrolling
       --browser <path>   Chrome, Edge or Chromium executable to use
       --ffmpeg           encode with ffmpeg instead of the browser's encoder
+      --length <seconds> website film length, 6 to 60 (16)
+      --scenes <n>       maximum website scenes, 3 to 5 (5)
+      --no-mobile        omit the responsive phone shot
+      --no-cursor        omit the website cursor and click
+      --plan <file>      save the editable website reel JSON
   -v, --version
   -h, --help
 
@@ -94,7 +103,7 @@ ${c.bold('Reels')}
   JSON: { "transition": "cut", "scenes": [{ "input": "demo" }, { "input": "shot.png", "preset": "hero" }] }
   Transition: cut (default) or dip. Scene paths are relative to the JSON file.
   Optional music: { "file": "song.mp3", "start": 12.5, "volume": 0.8, "sync": "bar", "autoStart": true }.
-  Scene fields: input (required), preset, device, bg, finish, title, subtitle, duration (seconds), focus.
+  Scene fields: input (required), preset, device, bg, finish, title, subtitle, zoom, duration (seconds), focus, capture.
   Shot flags supply defaults for omitted fields. Output aspect defaults to the first scene's device.
   Reel outputs: ${list(REEL_EXT)}. Default: mockreel-reel.mp4 (WebM if any scene is transparent).
 
@@ -116,7 +125,13 @@ let parsed;
 try {
   parsed = parseArgs({
     allowPositionals: true,
+    tokens: true,
     options: {
+      length: { type: 'string' },
+      scenes: { type: 'string' },
+      'no-mobile': { type: 'boolean' },
+      'no-cursor': { type: 'boolean' },
+      plan: { type: 'string' },
       preset: { type: 'string', short: 'p', default: 'keynote' },
       device: { type: 'string', short: 'd', default: 'laptop' },
       bg: { type: 'string', short: 'b', default: 'graphite' },
@@ -179,8 +194,23 @@ if (positionals[0] === 'skill') {
 
 // ---------------------------------------------------------------- validate
 
-const reel = positionals[0] === 'reel';
+if (positionals[0] === 'mcp') {
+  const { serveMcp } = await import('./mcp.mjs');
+  await serveMcp(PKG.version);
+  process.exit(0);
+}
+const site = positionals[0] === 'site';
+const reel = site || positionals[0] === 'reel';
+const supplied = new Set(parsed.tokens.filter(t => t.kind === 'option').map(t => t.name));
+const length = Number(o.length ?? 16);
+const sceneLimit = Number(o.scenes ?? 5);
 const isUrl = (input) => /^https?:\/\//i.test(input);
+if (!site && ['length','scenes','no-mobile','no-cursor','plan'].some(key => supplied.has(key))) fail('Website options require the site command.');
+if (site) {
+  if (positionals.length !== 2 || !URL.canParse(positionals[1]) || !isUrl(positionals[1])) fail('Usage: mockreel site <http(s) URL> [options].');
+  if (!(length >= 6 && length <= 60)) fail('--length must be from 6 to 60 seconds.');
+  if (!Number.isInteger(sceneLimit) || sceneLimit < 3 || sceneLimit > 5) fail('--scenes must be 3, 4 or 5.');
+}
 if (reel && positionals.length !== 2) fail('Usage: mockreel reel <file.json> [options].');
 if (!(o.preset in PRESETS)) fail(`Unknown shot "${o.preset}". Try one of: ${list(Object.keys(PRESETS))}.`);
 if (!DEVICES.includes(o.device)) fail(`Unknown device "${o.device}". Try one of: ${list(DEVICES)}.`);
@@ -218,7 +248,7 @@ function shotConfig(settings, input, duration, rawFocus = flagFocus, label = 'Fo
     title: settings.title,
     subtitle: settings.subtitle,
     layout: o.layout,
-    zoom,
+    zoom: Number(settings.zoom),
     url: o.address ?? (isUrl(input) && URL.canParse(input) ? new URL(input).host : 'yourapp.com'),
     duration,
   };
@@ -248,6 +278,10 @@ function readReel(file) {
   } catch (e) {
     fail(`Could not read reel JSON "${file}": ${e.message}`);
   }
+  return validateReel(spec, dirname(resolve(file)));
+}
+
+function validateReel(spec, folder) {
   if (!isObject(spec)) fail('Reel JSON must be an object with a scenes array and an optional transition.');
   for (const field of Object.keys(spec)) {
     if (!['transition', 'scenes', 'music'].includes(field)) fail(`Reel field "${field}" is unknown. Use transition, scenes or music.`);
@@ -257,8 +291,7 @@ function readReel(file) {
   if (!Array.isArray(spec.scenes) || spec.scenes.length < 2 || spec.scenes.length > 8) fail('Reel scenes must be an array of 2 to 8 scenes.');
 
   const choices = { preset: Object.keys(PRESETS), device: DEVICES, bg: BACKDROPS, finish: FINISHES };
-  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus'];
-  const folder = dirname(resolve(file));
+  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus', 'capture', 'zoom'];
   const scenes = spec.scenes.map((scene, i) => {
     const label = `Scene ${i + 1}`;
     if (!isObject(scene)) fail(`${label} must be an object with an input.`);
@@ -278,6 +311,7 @@ function readReel(file) {
       }
     }
     const settings = { ...o, ...scene };
+    if (scene.zoom !== undefined && !(typeof scene.zoom === 'number' && scene.zoom >= .8 && scene.zoom <= 1.25)) fail(label + ' zoom must be between 0.8 and 1.25.');
     for (const [field, allowed] of Object.entries(choices)) {
       const value = settings[field];
       const hex = field === 'bg' && typeof value === 'string' && isHex(value);
@@ -289,17 +323,23 @@ function readReel(file) {
     }
     const seconds = scene.duration === undefined ? (o.duration ? duration : PRESETS[settings.preset].duration) : scene.duration;
     if (typeof seconds !== 'number' || !(seconds > 0 && seconds <= 60)) fail(`${label} duration must be a number greater than 0 and at most 60 seconds.`);
-    return { input, config: shotConfig(settings, input, seconds, scene.focus, `${label} focus`) };
+    let capture;
+    if (scene.capture !== undefined) {
+      try { capture = validateCapture(scene.capture, input, label + ' capture'); }
+      catch (err) { fail(err.message); }
+    }
+    return { input, capture, config: shotConfig(settings, input, seconds, scene.focus, `${label} focus`) };
   });
   return { scenes, transition, music: spec.music === undefined ? undefined : validateMusic(spec.music, folder) };
 }
 
-const { scenes, transition, music: reelMusic } = reel
+const initialInput = site ? positionals[1] : positionals[0];
+let { scenes, transition, music: reelMusic } = reel && !site
   ? readReel(positionals[1])
-  : { scenes: [{ input: positionals[0], config: shotConfig(o, positionals[0], duration) }] };
+  : { scenes: [{ input: initialInput, config: shotConfig(o, initialInput, duration) }] };
 let music = reelMusic;
 if (['music', 'music-start', 'music-volume', 'sync', 'auto-start'].some(key => o[key] !== undefined)) {
-  if (reel) fail('Set music in the reel JSON.');
+  if (reel && !site) fail('Set music in the reel JSON.');
   if (!o.music) fail('Music options require --music <file>.');
   const numberFlag = key => o[key] === undefined ? undefined : o[key].trim() ? Number(o[key]) : NaN;
   music = validateMusic({ file: o.music, start: numberFlag('music-start'), volume: numberFlag('music-volume'),
@@ -326,7 +366,9 @@ height -= height % 2;
 if (width < 16 || height < 16 || width > 8192 || height > 8192) fail('Output size must be between 16 and 8192 pixels on each side.');
 
 const transparent = scenes.some(({ config }) => config.background === 'transparent');
-const out = resolve(o.out ?? `mockreel-${reel ? 'reel' : o.preset}.${transparent ? 'webm' : 'mp4'}`);
+const out = resolve(o.out ?? `mockreel-${site ? 'site' : reel ? 'reel' : o.preset}.${transparent ? 'webm' : 'mp4'}`);
+if (site && supplied.has('plan') && (!o.plan || [out,music?.file].includes(resolve(o.plan)))) fail('--plan must name a separate file.');
+const requestedMusic = music;
 const outExt = extname(out).toLowerCase();
 const outExtensions = reel ? REEL_EXT : OUT_EXT;
 if (!outExtensions.includes(outExt)) fail(`--out must end in ${list(outExtensions)}.`);
@@ -372,7 +414,7 @@ async function launchBrowser() {
   try {
     ({ chromium } = await import('playwright-core'));
   } catch {
-    fail('playwright-core is missing. Reinstall with: npm i -g mockreel');
+    fail('playwright-core is missing. Reinstall with: npm install -g github:sid-v5/mockreel');
   }
   const args = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', '--use-angle=default', '--autoplay-policy=no-user-gesture-required'];
   const attempts = o.browser ? [{ executablePath: o.browser }] : [{ channel: 'chrome' }, { channel: 'msedge' }, { channel: 'chromium' }, {}];
@@ -525,7 +567,13 @@ async function captureUrl(input, { device, duration }, folder) {
   }
 }
 
-async function prepareMedia({ input, config }, index) {
+async function prepareMedia({ input, config, capture }, index) {
+  if (capture) {
+    const media = await captureSite(browser, input, config, capture, tmp, frameFolder(index),
+      (done, count) => bar('Capturing', done / count));
+    step('Captured', `${media.count} directed frames of ${new URL(input).host}`);
+    return media;
+  }
   if (input === 'demo') {
     step('Loaded', 'built-in demo app');
     return { kind: 'demo' };
@@ -543,9 +591,24 @@ async function prepareMedia({ input, config }, index) {
 let total = scenes.reduce((sum, { config }) => sum + Math.max(1, Math.round(config.duration * fps)), 0);
 
 try {
+  if (site) {
+    browser = await launchBrowser();
+    const plan = await directSite(browser, initialInput, {
+      length, scenes: sceneLimit, device: o.device, cursor: !o['no-cursor'], mobile: !o['no-mobile'],
+      zoom: supplied.has('zoom') ? zoom : undefined,
+      bg: supplied.has('bg') ? o.bg : undefined, title: supplied.has('title') ? o.title : undefined,
+      subtitle: supplied.has('subtitle') ? o.subtitle : undefined,
+    });
+    ({scenes, transition} = validateReel(plan, process.cwd()));
+    total = scenes.reduce((sum, s) => sum + Math.max(1, Math.round(s.config.duration * fps)), 0);
+    if (o.plan) {
+      if (requestedMusic) plan.music = {...requestedMusic, file: relative(dirname(resolve(o.plan)), requestedMusic.file)};
+      writeFileSync(o.plan, JSON.stringify(plan, null, 2) + '\n');
+    }
+  }
   const shot = reel ? `${scenes.length}-scene reel (${transition})` : `${o.preset} shot, ${o.device}`;
   console.log(`\n  ${c.bold('mockreel')}  ${shot}, ${width}×${height} at ${fps} fps, ${reel ? Number((total / fps).toFixed(3)) : duration} s\n`);
-  browser = await launchBrowser();
+  browser ??= await launchBrowser();
 
   // Resolve music timing before capturing URLs so every scene has enough source frames.
   server = await serve(tmp, inputFiles);
@@ -577,11 +640,28 @@ try {
       const joins = info.lengths.slice(0, -1).map(length => (end += length).toFixed(3));
       step('Synced', `lengths ${info.lengths.map(s => s.toFixed(3)).join(', ')} s${joins.length ? '; joins ' + joins.join(', ') + ' s' : ''}`);
     }
-    scenes.forEach((s, i) => { s.config.duration = info.lengths[i]; });
+    scenes.forEach((s, i) => {
+      if (s.capture) {
+        for (const point of s.config.focus) point.at *= info.lengths[i] / s.config.duration;
+      }
+      s.config.duration = info.lengths[i];
+    });
     duration = info.lengths[0];
     total = info.lengths.reduce((sum, sec) => sum + Math.max(1, Math.round(sec * fps)), 0);
   }
   const prepared = [];
+  for (const [i, scene] of scenes.entries()) {
+    const { config, capture } = scene;
+    if (capture?.cursor) {
+      const click = clickFocus(capture.cursor, config.duration, capture.viewport, config.device);
+      config.focus = [...config.focus, click].sort((a, b) => a.at - b.at);
+    }
+    if (site) {
+      const detail = capture.stops ? ['tour', capture.cursor && 'CTA click', ...capture.stops.map(s => s.label)].filter(Boolean).join(' · ')
+        : i === 0 ? config.title : i === scenes.length - 1 ? config.subtitle : 'responsive layout';
+      step(`Scene ${i + 1}`, `${config.duration.toFixed(2)}s · ${config.device} / ${config.preset} · ${detail}`);
+    }
+  }
   for (const [i, scene] of scenes.entries()) {
     try {
       prepared.push({ config: scene.config, media: await prepareMedia(scene, i) });
