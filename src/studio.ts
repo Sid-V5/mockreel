@@ -15,8 +15,10 @@ import { REPO_URL } from './config';
 import { focusTuple, normalizeFocus } from '../cli/focus.mjs';
 import { BACKDROPS, getBackdrop, isCustomColor } from './engine/backdrops';
 import { FINISH_LIST, type DeviceKind, type Finish } from './engine/devices';
-import { canExportInBrowser, exportPng, exportReel, exportVideo, reelDip, supportsVideo, type ExportOptions, type ReelTransition } from './engine/exporter';
+import { canExportInBrowser, exportPng, exportReel, exportVideo, musicFormatProblem, reelDip, supportsVideo, type ExportOptions, type ReelTransition } from './engine/exporter';
 import { ImageSource, type ScreenSource } from './engine/media';
+import { decodeSong, musicTiming, songStart, type MusicSync, type Song } from './engine/music';
+import { MusicPreview, drawWaveform, waveformPeaks } from './studio-music';
 import { Lookahead, openMedia, type SceneMedia } from './studio-media';
 import { PRESETS, getPreset } from './engine/presets';
 import { DEFAULT_CONFIG, MAX_ZOOM, MIN_ZOOM, Stage, TITLE_LAYOUTS, type StageConfig, type TitleLayout } from './engine/stage';
@@ -38,6 +40,7 @@ interface Scene {
   settings: SceneSettings;
   media: SceneMedia | null;
   lengthTouched: boolean;
+  duration: number;
   start: number;
   thumb: HTMLCanvasElement;
 }
@@ -126,6 +129,7 @@ function fmtTime(s: number) {
 /** 6 → "6 s", 6.5 → "6.5 s" */
 const fmtSeconds = (s: number) => `${Number.isInteger(s) ? s : s.toFixed(1)}${NBSP}s`;
 /** 42.3 → "0:42" */
+const fmtSceneLength = (s: number) => `${Number(s.toFixed(3))}${NBSP}s`;
 const fmtClock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const fmtBytes = (b: number) => (b < 1e6 ? `${Math.max(1, Math.round(b / 1e3))}${NBSP}KB` : `${(b / 1e6).toFixed(b < 1e8 ? 1 : 0)}${NBSP}MB`);
 const errorText = (err: unknown) =>
@@ -156,7 +160,7 @@ function makeScene(settings: SceneSettings): Scene {
   thumb.width = 112;
   thumb.height = 64;
   thumb.setAttribute('aria-hidden', 'true');
-  return { settings, lengthTouched: settings.duration !== getPreset(settings.preset).duration, media: null, start: 0, thumb };
+  return { settings, duration: settings.duration, lengthTouched: settings.duration !== getPreset(settings.preset).duration, media: null, start: 0, thumb };
 }
 
 function imageSize(img: CanvasImageSource): [number, number] {
@@ -526,7 +530,7 @@ function template() {
       <button type="button" class="btn quiet add-single" data-ref="singleAdd">+ Add scene</button>
     </div>
     <p class="stats" data-ref="stats" hidden></p>
-    <div class="drop-veil" aria-hidden="true"><p>Drop to put it on the screen</p></div>
+    <div class="drop-veil" aria-hidden="true"><p>Drop to add media</p></div>
   </section>
   <section class="shots" aria-label="Shots">
     <div class="scene-strip" data-ref="strip" hidden>
@@ -563,6 +567,27 @@ function template() {
       </div>
       <p class="hint">Or drop a recording anywhere. Files stay on this device.</p>
       <input type="file" data-ref="file" accept="video/*,image/*,.mov,.mkv,.m4v" hidden>
+    </section>
+    <section class="group" aria-labelledby="g-music">
+      <h2 id="g-music">Music <span class="value" data-ref="bpm"></span></h2>
+      <div class="media-name" data-ref="songName" role="status"></div>
+      <div data-ref="musicControls" hidden>
+        <canvas class="waveform" data-ref="wave" width="540" height="72" role="img" aria-label="Song waveform with beat and bar marks"></canvas>
+        <div class="label spaced"><label for="song-start">Start offset</label><output data-ref="startValue" for="song-start"></output></div>
+        <input type="range" id="song-start" min="0" step="0.01" data-ref="musicStart">
+        <label class="check"><input type="checkbox" data-ref="autoStart"><span>Auto start on a downbeat</span></label>
+        <div class="label spaced"><label for="song-volume">Volume</label><output data-ref="volumeValue" for="song-volume"></output></div>
+        <input type="range" id="song-volume" min="0" max="1" step="0.01" value="1" data-ref="volume">
+        <div class="label spaced">Sync</div>
+        <div class="seg" role="radiogroup" aria-label="Music sync" data-ref="musicSync" style="--n:3">
+          <span class="seg-ind" aria-hidden="true"></span>${radio('off', 'Off')}${radio('beat', 'Beat')}${radio('bar', 'Bar')}
+        </div>
+      </div>
+      <div class="media-actions">
+        <button class="btn raised" type="button" data-ref="chooseMusic">Choose music…</button>
+        <button class="btn quiet" type="button" aria-label="Remove music" data-ref="removeMusic" hidden>Remove</button>
+      </div>
+      <input type="file" data-ref="songFile" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" hidden>
     </section>
     <section class="group" aria-labelledby="g-device">
       <h2 id="g-device">Device</h2>
@@ -687,6 +712,19 @@ function refs(root: HTMLElement) {
     choose: get<HTMLButtonElement>('choose'),
     demo: get<HTMLButtonElement>('demo'),
     file: get<HTMLInputElement>('file'),
+    songFile: get<HTMLInputElement>('songFile'),
+    songName: get('songName'),
+    bpm: get('bpm'),
+    musicControls: get('musicControls'),
+    chooseMusic: get('chooseMusic'),
+    removeMusic: get('removeMusic'),
+    wave: get<HTMLCanvasElement>('wave'),
+    musicStart: get<HTMLInputElement>('musicStart'),
+    startValue: get('startValue'),
+    volumeValue: get('volumeValue'),
+    autoStart: get<HTMLInputElement>('autoStart'),
+    volume: get<HTMLInputElement>('volume'),
+    musicSync: get('musicSync'),
     device: get('device'),
     finish: get('finish'),
     finishName: get('finishName'),
@@ -801,6 +839,25 @@ export async function mountStudio(root: HTMLElement) {
   let revision = 0;
   let mediaToken = 0;
   let formatProblem = '';
+  const preview = new MusicPreview();
+  let song: Song | undefined;
+  let peaks: Float32Array = new Float32Array(0);
+  let songToken = 0, songLoading = false;
+  let offset = Math.max(0, Number(params.get('music-start')) || 0);
+  let start = 0, volume = 1;
+  let autoStart = params.get('auto-start') === '1';
+  const sharedSync = params.get('sync');
+  let selectedSync: MusicSync | undefined = sharedSync === 'beat' || sharedSync === 'bar' || sharedSync === 'off' ? sharedSync : undefined;
+  const syncMode = () => selectedSync ?? (song && scenes.length > 1 ? 'bar' : 'off');
+  const musicTrack = () => song && { buffer: song.buffer, start, volume };
+
+  function startMusic() {
+    const track = musicTrack();
+    if (playing && track) void preview.play(track, reelDuration, scene.start + t).catch(err => {
+      setPlaying(false);
+      toast(errorText(err), 'error');
+    });
+  }
 
   const totalFrames = () => Math.max(1, Math.round(reelDuration * state.fps));
 
@@ -846,7 +903,9 @@ export async function mountStudio(root: HTMLElement) {
     if (exporting || !warmed) return;
     if (playing) {
       // A cold seek can outrun lookahead. Hold the clock until its first frame is ready.
-      if (lastNow && !loading) {
+      if (song) {
+        if (preview.running) locate(preview.position);
+      } else if (lastNow && !loading) {
         t += Math.min(0.1, (now - lastNow) / 1000);
         if (t >= state.duration) locate((scene.start + t) % reelDuration);
       }
@@ -890,8 +949,10 @@ export async function mountStudio(root: HTMLElement) {
     playing = on;
     lastNow = 0;
     if (on) {
+      startMusic();
       if (!loading) stage.media.play?.();
     } else {
+      preview.stop();
       stage.media.pause?.();
       lookahead.releasePaused();
       // Rest on a whole frame, so what you see is exactly what a PNG or the export shows.
@@ -908,6 +969,7 @@ export async function mountStudio(root: HTMLElement) {
   function seekFrame(f: number) {
     if (placingAt !== null) setPlacement(null);
     locate(clamp(Math.round(f), 0, totalFrames() - 1) / state.fps);
+    startMusic();
     lastNow = 0;
     requestRender();
   }
@@ -926,15 +988,25 @@ export async function mountStudio(root: HTMLElement) {
 
   function syncTimeline() {
     reelDuration = 0;
-    for (const item of scenes) {
+    const lengths = song && musicTiming(scenes.map(s => s.settings), state.fps, song.grid, start, syncMode(), MIN_LEN, MAX_LEN);
+    for (const [i, item] of scenes.entries()) {
       item.start = reelDuration;
-      reelDuration += item.settings.duration;
+      item.duration = lengths?.[i] ?? item.settings.duration;
+      reelDuration += item.duration;
+      refreshCard(i);
     }
+    if (state.duration !== scene.duration || stage.config.duration !== scene.duration) {
+      state.duration = scene.duration;
+      stage.configure({ duration: state.duration });
+    }
+    syncMusicControls();
     $.scrub.max = String(totalFrames() - 1);
     $.total.textContent = fmtTime(reelDuration);
     t = Math.min(t, state.duration - 1 / state.fps);
     shownFrame = -1;
     drawTicks();
+    preview.invalidate();
+    startMusic();
   }
 
   // -------------------------------------------------------------- layout
@@ -1070,9 +1142,10 @@ export async function mountStudio(root: HTMLElement) {
     $.res.value = String(state.res);
     $.fps.value = String(state.fps);
     $.blur.checked = state.blur;
-    $.len.value = String(state.duration);
-    $.len.style.setProperty('--p', `${((state.duration - MIN_LEN) / (MAX_LEN - MIN_LEN)) * 100}%`);
-    $.lenValue.textContent = fmtSeconds(state.duration);
+    $.len.value = String(scene.settings.duration);
+    $.len.style.setProperty('--p', `${((scene.settings.duration - MIN_LEN) / (MAX_LEN - MIN_LEN)) * 100}%`);
+    $.lenValue.textContent = state.duration === scene.settings.duration ? fmtSeconds(state.duration)
+      : `${fmtSeconds(scene.settings.duration)} → ${fmtSceneLength(state.duration)}`;
     $.urlField.hidden = state.device !== 'browser';
     shownFrame = -1;
     outgoingPaper = backdrop.color;
@@ -1107,12 +1180,12 @@ export async function mountStudio(root: HTMLElement) {
       delete patch.duration;
     }
     Object.assign(state, patch);
-    scene.settings = sceneSettings(state);
+    scene.settings = { ...sceneSettings(state), duration: patch.duration ?? scene.settings.duration };
     revision++;
     const changed = (k: keyof State) => prev[k] !== state[k];
     stage.configure(stageConfig(state));
     if (changed('aspect')) layout();
-    if (changed('duration') || changed('fps')) syncTimeline();
+    if (patch.duration !== undefined || changed('fps') || (song && changed('focus'))) syncTimeline();
     if (changed('focus')) drawTicks();
     if (scenes.length > 1) {
       refreshCard(active);
@@ -1159,6 +1232,7 @@ export async function mountStudio(root: HTMLElement) {
         ? 'This browser can’t encode transparent video. Pick a backdrop color, or use the command-line tool.'
         : `This browser can’t encode ${res} at ${state.fps} fps. Try a lower resolution or frame rate.`;
     }
+    if (!problem && song) problem = await musicFormatProblem(clear ? 'webm' : 'mp4', song.buffer);
     if (token !== formatToken) return;
     formatProblem = problem;
     $.formatHint.hidden = !problem;
@@ -1199,6 +1273,9 @@ export async function mountStudio(root: HTMLElement) {
     put('res', state.res, DEFAULTS.res);
     put('fps', state.fps, DEFAULTS.fps);
     if (!state.blur) q.set('blur', '0');
+    if (song || selectedSync !== undefined) q.set('sync', syncMode());
+    if (offset) q.set('music-start', String(offset));
+    if (autoStart) q.set('auto-start', '1');
     const s = q.toString();
     history.replaceState(history.state, '', s ? `#${s}` : `${location.pathname}${location.search}`);
   }
@@ -1310,8 +1387,8 @@ export async function mountStudio(root: HTMLElement) {
     const card = $.scenes.children[i] as HTMLButtonElement | undefined;
     if (!card) return;
     const settings = scenes[i].settings;
-    card.lastElementChild!.textContent = `${i + 1} · ${fmtSeconds(settings.duration)}`;
-    card.setAttribute('aria-label', `Scene ${i + 1}, ${getPreset(settings.preset).name}, ${settings.duration} seconds`);
+    card.lastElementChild!.textContent = `${i + 1} · ${fmtSceneLength(scenes[i].duration)}`;
+    card.setAttribute('aria-label', `Scene ${i + 1}, ${getPreset(settings.preset).name}, ${Number(scenes[i].duration.toFixed(3))} seconds`);
   }
 
   function renderCards() {
@@ -1363,7 +1440,7 @@ export async function mountStudio(root: HTMLElement) {
   function activate(index: number) {
     active = index;
     scene = scenes[index];
-    Object.assign(state, scene.settings);
+    Object.assign(state, scene.settings, { duration: scene.duration });
     revision++;
     stage.configure(stageConfig(state));
     $.title.value = state.title;
@@ -1408,6 +1485,7 @@ export async function mountStudio(root: HTMLElement) {
     renderCards();
     selectScene(index);
     syncTimeline();
+    syncControls();
     void checkFormat();
     saveHash();
     if (scenes.length === 1) $.singleAdd.focus();
@@ -1497,6 +1575,7 @@ export async function mountStudio(root: HTMLElement) {
 
   async function loadFile(file: File) {
     if (exporting) return;
+    if (file.type.startsWith('audio/') || /\.(mp3|m4a|aac|wav|oga|ogg|opus|flac)$/i.test(file.name)) return loadMusic(file);
     const video = file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name);
     const image = file.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|gif|bmp)$/i.test(file.name);
     if (!video && !image) {
@@ -1515,6 +1594,7 @@ export async function mountStudio(root: HTMLElement) {
       if (video && src.duration >= MIN_LEN && src.duration <= MAX_LEN && target.settings.focus.every(z => z.at < duration)) {
         target.lengthTouched = true;
         target.settings.duration = duration;
+        target.duration = duration;
         if (target === scene) state.duration = duration;
       }
       if (target === scene) {
@@ -1535,6 +1615,7 @@ export async function mountStudio(root: HTMLElement) {
         queueSceneThumb(target);
       }
       syncTimeline();
+      syncControls();
       prepareNext();
       saveHash();
       requestRender();
@@ -1579,6 +1660,7 @@ export async function mountStudio(root: HTMLElement) {
       return;
     }
     if (exporting) return;
+    if (songLoading) return toast('Wait for the music to finish loading.');
     if (loading || uploads.size) return toast('Wait for the screen media to finish loading.');
     const resume = playing;
     setPlaying(false);
@@ -1608,6 +1690,7 @@ export async function mountStudio(root: HTMLElement) {
         height,
         fps: state.fps,
         duration: state.duration,
+        music: musicTrack(),
         format,
         alpha,
         signal: abort.signal,
@@ -1625,8 +1708,8 @@ export async function mountStudio(root: HTMLElement) {
         stage.setSource(null);
         attached = null;
         attachedScene = null;
-        const reel = scenes.map(({ settings, media }) => ({
-          config: { ...settings, layout: state.layout, zoom: state.zoom },
+        const reel = scenes.map(({ settings, media, duration }) => ({
+          config: { ...settings, duration, layout: state.layout, zoom: state.zoom },
           loadSource: async () => media ? openMedia(media.file, media.video, false) : null,
         }));
         blob = await exportReel(stage, reel, { ...options, transition });
@@ -1696,6 +1779,97 @@ export async function mountStudio(root: HTMLElement) {
       toast('Couldn’t copy the link. Copy it from the address bar instead.', 'error');
     }
   }
+
+  // -------------------------------------------------------------- music
+
+  function syncMusicControls() {
+    $.musicControls.hidden = $.removeMusic.hidden = !song;
+    if (!song) return;
+    const bars = song.grid.downbeats;
+    const max = autoStart ? bars.length - 1 : Math.max(0, song.buffer.duration - 0.01);
+    const value = autoStart ? bars.indexOf(start) : offset;
+    $.musicStart.max = String(max);
+    $.musicStart.step = autoStart ? '1' : '0.01';
+    $.musicStart.value = String(value);
+    $.musicStart.style.setProperty('--p', `${max ? value / max * 100 : 0}%`);
+    $.startValue.textContent = fmtTime(start);
+    $.musicStart.setAttribute('aria-valuetext', `${start.toFixed(2)} seconds`);
+    $.autoStart.checked = autoStart;
+    $.autoStart.disabled = !bars.length;
+    $.volume.value = String(volume);
+    $.volume.style.setProperty('--p', `${volume * 100}%`);
+    $.volumeValue.textContent = `${Math.round(volume * 100)}%`;
+    check($.musicSync, syncMode());
+    drawWaveform($.wave, song, peaks, start, reelDuration);
+  }
+
+  function musicChanged() {
+    setPlaying(false);
+    if (song) {
+      const bars = song.grid.downbeats;
+      autoStart &&= !!bars.length;
+      offset = Math.min(offset, autoStart ? bars[bars.length - 1] : Math.max(0, song.buffer.duration - 0.01));
+      start = songStart(song, offset, autoStart);
+    }
+    syncTimeline();
+    syncControls();
+    requestRender();
+    saveHash();
+  }
+
+  async function loadMusic(file: File) {
+    if (exporting) return;
+    const token = ++songToken;
+    songLoading = true;
+    $.chooseMusic.textContent = 'Loading…';
+    try {
+      const decoded = await decodeSong(await file.arrayBuffer());
+      if (token !== songToken) return;
+      song = decoded;
+      peaks = waveformPeaks(song.buffer, $.wave.width);
+      $.songName.textContent = file.name;
+      $.bpm.textContent = song.grid.bpm ? `${Math.round(song.grid.bpm)} BPM` : 'No beat grid';
+      musicChanged();
+      void checkFormat();
+    } catch (err) {
+      if (token === songToken) toast(errorText(err), 'error');
+    } finally {
+      if (token === songToken) {
+        songLoading = false;
+        $.chooseMusic.textContent = song ? 'Replace music…' : 'Choose music…';
+      }
+    }
+  }
+  $.chooseMusic.addEventListener('click', () => $.songFile.click());
+  $.songFile.addEventListener('change', () => {
+    const file = $.songFile.files?.[0];
+    if (file) void loadMusic(file);
+    $.songFile.value = '';
+  });
+  $.removeMusic.addEventListener('click', () => {
+    songToken++;
+    songLoading = false;
+    preview.release();
+    song = undefined;
+    peaks = new Float32Array(0);
+    offset = start = 0;
+    volume = 1;
+    autoStart = false;
+    selectedSync = undefined;
+    $.songName.textContent = $.bpm.textContent = '';
+    $.chooseMusic.textContent = 'Choose music…';
+    musicChanged();
+    void checkFormat();
+    $.chooseMusic.focus();
+  });
+  $.musicStart.addEventListener('input', () => {
+    const value = $.musicStart.valueAsNumber;
+    offset = autoStart && song ? song.grid.downbeats[value] : value;
+    musicChanged();
+  });
+  $.volume.addEventListener('input', () => { volume = $.volume.valueAsNumber; musicChanged(); });
+  $.autoStart.addEventListener('change', () => { autoStart = $.autoStart.checked; musicChanged(); });
+  onRadio($.musicSync, v => { selectedSync = v as MusicSync; musicChanged(); });
 
   // -------------------------------------------------------------- wiring
 
@@ -1820,6 +1994,10 @@ export async function mountStudio(root: HTMLElement) {
 
   function placePoint(x: number, y: number) {
     if (placingAt === null) return;
+    if (placingAt >= scene.settings.duration) {
+      toast('Increase the requested scene length to place a focus zoom here.', 'error');
+      return;
+    }
     const focus = normalizeFocus([...state.focus, { at: placingAt, x, y }], state.duration);
     update({ focus });
     renderFocusList();
@@ -1973,7 +2151,7 @@ export async function mountStudio(root: HTMLElement) {
       abort.abort();
       return;
     }
-    if (isTyping(e.target) || e.metaKey || e.ctrlKey || exporting || $.keys.open) return;
+    if (e.defaultPrevented || isTyping(e.target) || e.metaKey || e.ctrlKey || exporting || $.keys.open) return;
     if (e.altKey) {
       if (scenes.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();

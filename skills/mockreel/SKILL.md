@@ -36,6 +36,8 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
    `device`, `bg`, `finish`, `title`, `subtitle` and `duration`. Run
    `npx mockreel reel reel.json -o launch.mp4`.
 
+   Add `--music score.mp3 --sync beat` for music you have the rights to. In a reel, set `music.file` and `music.sync` to cut on beats or bars.
+
 3. **Check the result before reporting success.** Render stills with the same flags
    and look at them:
 

@@ -1,5 +1,6 @@
 // Headless API used by the CLI (`?headless`). Playwright drives these calls.
 import { exportReel, exportVideo, renderReel, supportsVideo, type ReelScene, type ReelTransition, type VideoFormat } from './engine/exporter';
+import { decodeSong, mixMusic, musicTiming, songStart, type MusicSync, type MusicTrack, type Song } from './engine/music';
 import { FramesSource, ImageSource, VideoSource } from './engine/media';
 import { PRESETS } from './engine/presets';
 import { Stage, type StageConfig } from './engine/stage';
@@ -29,6 +30,9 @@ export interface HeadlessApi {
   /** `samples` sub-frames per frame give motion blur and depth of field (1: sharp); `fps` times the shutter. */
   setup(cfg: Partial<StageConfig> & { width: number; height: number; samples?: number; fps?: number }): void;
   loadFrames(base: string, count: number, fps: number, ext: string): Promise<{ aspect: number; duration: number }>;
+  mixSong(duration: number): Promise<EncodeResult>;
+  loadSong(url: string): Promise<void>;
+  prepareSong(opts: { start: number; volume: number; autoStart: boolean; sync: MusicSync; scenes: StageConfig[]; fps: number }): { start: number; bpm: number; lengths: number[]; duration: number };
   loadImage(url: string): Promise<void>;
   loadVideo(url: string): Promise<{ duration: number; width: number; height: number }>;
   /** Render time t and return the frame as base64 (png keeps alpha). */
@@ -81,6 +85,8 @@ export async function mountHeadless() {
   const comp = document.createElement('canvas');
   const ctx = comp.getContext('2d')!;
   let size = { width: 1920, height: 1080 };
+  let song: Song | undefined;
+  let music: MusicTrack | undefined;
   let result: Blob | null = null;
   const host = window as unknown as {
     __mockreelProgress?: (done: number, total: number) => void;
@@ -140,6 +146,31 @@ export async function mountHeadless() {
       comp.height = height;
       size = { width, height };
     },
+    mixSong(duration) {
+      return encode(async () => {
+        if (!music) throw new Error('Choose a song first.');
+        const mb = await import('mediabunny');
+        const output = new mb.Output({ format: new mb.WavOutputFormat(), target: new mb.BufferTarget() });
+        const source = new mb.AudioBufferSource({ codec: 'pcm-f32' });
+        output.addAudioTrack(source);
+        await output.start();
+        await source.add(await mixMusic(music, duration));
+        await output.finalize();
+        return new Blob([output.target.buffer!]);
+      });
+    },
+    async loadSong(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Could not read the music file.');
+      song = await decodeSong(await res.arrayBuffer());
+    },
+    prepareSong(opts) {
+      if (!song) throw new Error('Choose a song first.');
+      const start = songStart(song, opts.start, opts.autoStart);
+      music = { buffer: song.buffer, volume: opts.volume, start };
+      const lengths = musicTiming(opts.scenes, opts.fps, song.grid, start, opts.sync);
+      return { start, bpm: song.grid.bpm, lengths, duration: song.buffer.duration };
+    },
     async loadFrames(base, count, fps, ext) {
       const src = await FramesSource.load(base, count, fps, ext);
       stage.setSource(src);
@@ -168,10 +199,10 @@ export async function mountHeadless() {
       return supportsVideo(format, size.width, size.height, fps, alpha);
     },
     encode(opts) {
-      return encode((onProgress) => exportVideo(stage, { ...size, ...opts, onProgress }));
+      return encode((onProgress) => exportVideo(stage, { ...size, ...opts, music, onProgress }));
     },
     encodeReel({ scenes, ...opts }) {
-      return encode((onProgress) => exportReel(stage, reelScenes(scenes), { ...size, ...opts, onProgress }));
+      return encode((onProgress) => exportReel(stage, reelScenes(scenes), { ...size, ...opts, music, onProgress }));
     },
     streamReel({ scenes, format, ...opts }) {
       const write = host.__mockreelWriteFrame;

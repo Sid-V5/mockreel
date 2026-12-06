@@ -35,6 +35,8 @@ browser or from the command line, and your files never leave your device.
 
 Choose **Add scene** to copy the current scene, then change its recording, shot or backdrop. Drag scenes into order or press <kbd>Alt</kbd> + <kbd>←</kbd>/<kbd>→</kbd>, choose **Cut** or **Dip** under Format, and export up to eight scenes as one video.
 
+In **Music**, choose or drop a local audio file, set its start and volume, and select **Beat** or **Bar** to snap cuts.
+
 | Action | Keys |
 | --- | --- |
 | Play or pause | <kbd>Space</kbd> |
@@ -87,14 +89,43 @@ as a fallback when the browser cannot decode or encode a format.
 | `-q`, `--quality` | `720p` `1080p` `1440p` `4k` | `1080p` |
 | `--size` | An exact size such as `1920x1080`, instead of aspect and quality | |
 | `--fps` | 1 to 120 | 60 |
+| `--music` | Local MP3, M4A/AAC, WAV, Ogg/Opus or FLAC file | none |
+| `--music-start` | Seconds into the song | `0` |
+| `--music-volume` | Gain from `0` to `1` | `1` |
+| `--sync` | `off`, `beat` or `bar` | `bar` for reels with music, otherwise `off` |
+| `--auto-start` | Advance the selected offset to the next downbeat | disabled |
 | `--duration` | Length in seconds | the shot's length |
-| `-o`, `--out` | `.mp4`, `.webm` (keeps transparency), `.mov` (ProRes 4444), `.avif` or `.gif` (animated, for a README), or `.png` for one frame | `mockreel-<shot>.mp4` |
+| `-o`, `--out` | `.mp4`, `.webm` (keeps transparency), `.mov` (ProRes 4444), `.avif` or `.gif` (animated, for a README), animated `.webp`, or `.png` for one frame | `mockreel-<shot>.mp4` |
 | `--at` | The moment to save, for `.png` | half a second before the end |
 | `--viewport` | Window size when recording a URL | `1440x900`, phone `390x844` |
 | `--no-scroll` | Record a URL without scrolling | |
 | `--browser` | Path to Chrome, Edge or Chromium | found automatically |
 | `--sharp` | Skip motion blur and depth of field. About 8x faster, for drafts | |
 | `--ffmpeg` | Encode with ffmpeg instead of the browser | |
+
+## Music
+
+Use music you have the rights to. MP4 and MOV carry AAC audio, and WebM carries Opus.
+GIF, AVIF and animated WebP stay silent. The soundtrack fades in when you start
+partway through a song and fades out at the end. A short song leaves silence after it ends.
+
+```bash
+npx mockreel demo --music score.mp3 --music-start 12.5 --music-volume 0.8 --auto-start --sync bar -o launch.mp4
+```
+
+For a reel, put the soundtrack beside the JSON file and set `music` at the top level.
+
+```json
+{
+  "music": { "file": "score.mp3", "start": 12.5, "volume": 0.8, "sync": "bar", "autoStart": true },
+  "scenes": [{ "input": "demo", "duration": 5 }, { "input": "mobile.png", "duration": 4 }]
+}
+```
+
+Beat and Bar place cuts or dip centers on the nearest feasible beat or downbeat.
+A synced single shot ends on a downbeat. Auto start also aligns the opening frame
+to a downbeat for whole bars. Share links keep the sync and offset settings. The
+recipient supplies their own audio file.
 
 ## Focus zooms
 

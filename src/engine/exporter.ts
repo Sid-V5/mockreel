@@ -1,3 +1,4 @@
+import { mixMusic, MUSIC_RATE, type MusicTrack } from './music';
 import { getBackdrop } from './backdrops';
 import type { ScreenSource } from './media';
 import type { Stage, StageConfig } from './stage';
@@ -14,6 +15,7 @@ export interface ExportOptions {
   alpha?: boolean;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
+  music?: MusicTrack;
 }
 
 export type ReelTransition = 'cut' | 'dip';
@@ -81,8 +83,59 @@ export function supportsVideo(format: VideoFormat, width: number, height: number
   return answer;
 }
 
+export async function musicFormatProblem(format: VideoFormat, buffer: AudioBuffer) {
+  const mb = await import('mediabunny');
+  const codec = format === 'mp4' ? 'aac' : 'opus';
+  const supported = await mb.canEncodeAudio(codec, {
+    sampleRate: MUSIC_RATE, numberOfChannels: Math.min(2, buffer.numberOfChannels), bitrate: 192000,
+  });
+  return supported ? '' : `This browser can’t encode ${codec.toUpperCase()} audio for ${format.toUpperCase()}. Use the CLI with --ffmpeg.`;
+}
+
+/**
+ * WebCodecs emits complete codec packets, even for a partial final packet. Keep
+ * mediabunny's priming compensation and give the muxer the exact presentation end.
+ */
+async function writeMusic(mb: typeof import('mediabunny'), destination: import('mediabunny').EncodedAudioPacketSource,
+  codec: 'aac' | 'opus', track: MusicTrack, seconds: number, signal?: AbortSignal) {
+  const packets: { packet: import('mediabunny').EncodedPacket; meta?: EncodedAudioChunkMetadata }[] = [];
+  const encoder = new mb.AudioBufferSource({
+    codec,
+    bitrate: 192000,
+    onEncoderConfig(config) {
+      // WebM readers can infer the final duration from the Opus payload. A 5 ms
+      // packet keeps even that interpretation within one frame at 120 fps.
+      if (codec === 'opus') Object.assign(config, { opus: { frameDuration: 5000 } });
+    },
+    onEncodedPacket(packet, meta) { packets.push({ packet, meta }); },
+  });
+  const scratch = new mb.Output({
+    format: codec === 'aac' ? new mb.AdtsOutputFormat() : new mb.OggOutputFormat(),
+    target: new mb.NullTarget(),
+  });
+  scratch.addAudioTrack(encoder);
+  try {
+    await scratch.start();
+    const buffer = await mixMusic(track, seconds);
+    checkAbort(signal);
+    await encoder.add(buffer);
+    await scratch.finalize();
+  } catch (err) {
+    await scratch.cancel().catch(() => {});
+    throw err;
+  }
+  for (const { packet, meta } of packets) {
+    checkAbort(signal);
+    const remaining = seconds - packet.timestamp;
+    if (remaining <= 0) break;
+    await destination.add(packet.duration > remaining ? packet.clone({ duration: remaining }) : packet, meta);
+  }
+  destination.close();
+}
+
 async function encodeVideo(
   opts: Omit<ExportOptions, 'duration'>,
+  frames: number,
   render: (ctx: CanvasRenderingContext2D, alpha: boolean, writeFrame: FrameWriter) => Promise<void>,
 ): Promise<Blob> {
   if (!canExportInBrowser()) {
@@ -120,8 +173,19 @@ async function encodeVideo(
     alpha: alpha ? 'keep' : 'discard',
   });
   output.addVideoTrack(video, { frameRate: fps });
+  const audioCodec = format === 'mp4' ? 'aac' : 'opus';
+  let audio: InstanceType<typeof mb.EncodedAudioPacketSource> | undefined;
+  if (opts.music) {
+    const problem = await musicFormatProblem(format, opts.music.buffer);
+    if (problem) throw new Error(problem);
+    audio = new mb.EncodedAudioPacketSource(audioCodec);
+    output.addAudioTrack(audio);
+  }
   try {
     await output.start();
+    if (audio && opts.music) {
+      await writeMusic(mb, audio, audioCodec, opts.music, frames / fps, opts.signal);
+    }
     await render(ctx, alpha, (t, dt) => video.add(t, dt));
     await output.finalize();
   } catch (err) {
@@ -226,14 +290,15 @@ export async function renderReel(
 
 /** Render a single shot at exact times and encode it on-device with WebCodecs. */
 export function exportVideo(stage: Stage, opts: ExportOptions): Promise<Blob> {
-  return encodeVideo(opts, async (ctx, alpha, writeFrame) => {
+  return encodeVideo(opts, frameCount(opts.duration, opts.fps), async (ctx, alpha, writeFrame) => {
     await frameRenderer(stage, ctx, alpha, opts, writeFrame)(opts.duration, frameCount(opts.duration, opts.fps));
   });
 }
 
 /** Encode all scenes into one continuous video track. */
 export function exportReel(stage: Stage, scenes: readonly ReelScene[], opts: ReelExportOptions): Promise<Blob> {
-  return encodeVideo(opts, (ctx, alpha, writeFrame) => renderReel(stage, scenes, opts, ctx, alpha, writeFrame));
+  const frames = scenes.reduce((sum, s) => sum + frameCount(s.config.duration, opts.fps), 0);
+  return encodeVideo(opts, frames, (ctx, alpha, writeFrame) => renderReel(stage, scenes, opts, ctx, alpha, writeFrame));
 }
 
 /** The frame at time t as a PNG (keeps transparency). */

@@ -42,7 +42,7 @@ const isHex = (v) => /^#?[0-9a-f]{6}$/i.test(v);
 const ASPECTS = { '16:9': [16, 9], '9:16': [9, 16], '1:1': [1, 1], '4:5': [4, 5] };
 const QUALITIES = { '720p': 720, '1080p': 1080, '1440p': 1440, '4k': 2160 };
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.avif', '.bmp'];
-const OUT_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.png'];
+const OUT_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.webp', '.png'];
 const REEL_EXT = ['.mp4', '.webm', '.mov', '.avif', '.gif', '.webp'];
 
 const color = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -76,7 +76,12 @@ ${c.bold('Options')}
       --fps <n>          frames per second, up to 120 ${c.dim('(60)')}
       --sharp            no motion blur or depth of field ${c.dim('(faster)')}
       --duration <sec>   clip length ${c.dim("(the shot's default)")}
-  -o, --out <file>       .mp4, .webm (keeps transparency), .mov (ProRes 4444), .avif or .gif (animated, for READMEs), or .png
+  -o, --out <file>       .mp4, .webm (keeps transparency), .mov (ProRes 4444), .avif, .gif or .webp (animated, for READMEs), or .png
+      --music <file>     local soundtrack (MP3, M4A/AAC, WAV, Ogg/Opus or FLAC)
+      --music-start <s>  offset into the song (default 0)
+      --music-volume <n> gain from 0 to 1 (default 1)
+      --sync <mode>      off, beat or bar (default bar for reels with music, off for single shots)
+      --auto-start       advance the offset to the next downbeat
       --at <sec>         moment to save for .png output ${c.dim('(half a second before the end)')}
       --viewport <WxH>   browser size when capturing a URL ${c.dim('(1440x900, phone 390x844)')}
       --no-scroll        capture a URL without scrolling
@@ -88,6 +93,7 @@ ${c.bold('Options')}
 ${c.bold('Reels')}
   JSON: { "transition": "cut", "scenes": [{ "input": "demo" }, { "input": "shot.png", "preset": "hero" }] }
   Transition: cut (default) or dip. Scene paths are relative to the JSON file.
+  Optional music: { "file": "song.mp3", "start": 12.5, "volume": 0.8, "sync": "bar", "autoStart": true }.
   Scene fields: input (required), preset, device, bg, finish, title, subtitle, duration (seconds), focus.
   Shot flags supply defaults for omitted fields. Output aspect defaults to the first scene's device.
   Reel outputs: ${list(REEL_EXT)}. Default: mockreel-reel.mp4 (WebM if any scene is transparent).
@@ -126,6 +132,11 @@ try {
       size: { type: 'string' },
       fps: { type: 'string', default: '60' },
       duration: { type: 'string' },
+      music: { type: 'string' },
+      'music-start': { type: 'string' },
+      'music-volume': { type: 'string' },
+      sync: { type: 'string' },
+      'auto-start': { type: 'boolean' },
       out: { type: 'string', short: 'o' },
       at: { type: 'string' },
       viewport: { type: 'string' },
@@ -181,7 +192,7 @@ if (!(zoom >= 0.8 && zoom <= 1.25)) fail('--zoom must be between 0.8 and 1.25.')
 if (!FINISHES.includes(o.finish)) fail(`Unknown finish "${o.finish}". Try one of: ${list(FINISHES)}.`);
 const fps = Number(o.fps);
 if (!(fps >= 1 && fps <= 120)) fail('--fps must be between 1 and 120.');
-const duration = o.duration ? Number(o.duration) : PRESETS[o.preset].duration;
+let duration = o.duration ? Number(o.duration) : PRESETS[o.preset].duration;
 if (!(duration > 0 && duration <= 60)) fail('--duration must be between 0 and 60 seconds.');
 
 let flagFocus;
@@ -215,6 +226,21 @@ function shotConfig(settings, input, duration, rawFocus = flagFocus, label = 'Fo
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+function validateMusic(value, folder) {
+  if (!isObject(value)) fail('Music must be an object with a local file.');
+  const fields = ['file', 'start', 'volume', 'sync', 'autoStart'];
+  for (const key of Object.keys(value)) if (!fields.includes(key)) fail(`Unknown music field "${key}".`);
+  const { file, start = 0, volume = 1, sync = reel ? 'bar' : 'off', autoStart = false } = value;
+  if (typeof file !== 'string' || !file.trim()) fail('Music needs a local file.');
+  const path = resolve(folder, file);
+  if (!existsSync(path) || !statSync(path).isFile()) fail(`Music file not found: ${path}`);
+  if (!Number.isFinite(start) || start < 0) fail('Music start must be a finite number of seconds at or after 0.');
+  if (!Number.isFinite(volume) || volume < 0 || volume > 1) fail('Music volume must be a number between 0 and 1.');
+  if (!['off', 'beat', 'bar'].includes(sync)) fail('Music sync must be off, beat or bar.');
+  if (typeof autoStart !== 'boolean') fail('Music autoStart must be true or false.');
+  return { file: path, start, volume, sync, autoStart };
+}
+
 function readReel(file) {
   let spec;
   try {
@@ -224,7 +250,7 @@ function readReel(file) {
   }
   if (!isObject(spec)) fail('Reel JSON must be an object with a scenes array and an optional transition.');
   for (const field of Object.keys(spec)) {
-    if (field !== 'transition' && field !== 'scenes') fail(`Reel field "${field}" is unknown. Use transition or scenes.`);
+    if (!['transition', 'scenes', 'music'].includes(field)) fail(`Reel field "${field}" is unknown. Use transition, scenes or music.`);
   }
   const transition = spec.transition === undefined ? 'cut' : spec.transition;
   if (transition !== 'cut' && transition !== 'dip') fail('Reel transition must be "cut" or "dip".');
@@ -265,12 +291,20 @@ function readReel(file) {
     if (typeof seconds !== 'number' || !(seconds > 0 && seconds <= 60)) fail(`${label} duration must be a number greater than 0 and at most 60 seconds.`);
     return { input, config: shotConfig(settings, input, seconds, scene.focus, `${label} focus`) };
   });
-  return { scenes, transition };
+  return { scenes, transition, music: spec.music === undefined ? undefined : validateMusic(spec.music, folder) };
 }
 
-const { scenes, transition } = reel
+const { scenes, transition, music: reelMusic } = reel
   ? readReel(positionals[1])
   : { scenes: [{ input: positionals[0], config: shotConfig(o, positionals[0], duration) }] };
+let music = reelMusic;
+if (['music', 'music-start', 'music-volume', 'sync', 'auto-start'].some(key => o[key] !== undefined)) {
+  if (reel) fail('Set music in the reel JSON.');
+  if (!o.music) fail('Music options require --music <file>.');
+  const numberFlag = key => o[key] === undefined ? undefined : o[key].trim() ? Number(o[key]) : NaN;
+  music = validateMusic({ file: o.music, start: numberFlag('music-start'), volume: numberFlag('music-volume'),
+    sync: o.sync, autoStart: o['auto-start'] }, process.cwd());
+}
 o.aspect ??= scenes[0].config.device === 'phone' ? '9:16' : '16:9';
 
 let width;
@@ -296,6 +330,10 @@ const out = resolve(o.out ?? `mockreel-${reel ? 'reel' : o.preset}.${transparent
 const outExt = extname(out).toLowerCase();
 const outExtensions = reel ? REEL_EXT : OUT_EXT;
 if (!outExtensions.includes(outExt)) fail(`--out must end in ${list(outExtensions)}.`);
+if (music && !['.mp4', '.webm', '.mov'].includes(outExt)) {
+  console.log(`  Note: music was ignored because ${outExt.slice(1).toUpperCase()} has no audio track.`);
+  music = undefined;
+}
 if (transparent && (outExt === '.mp4' || outExt === '.gif' || outExt === '.avif')) {
   console.warn(c.dim(`\n  Note: ${outExt.slice(1).toUpperCase()} can't hold transparency, so the backdrop renders black. Use .webm, .mov or ${reel ? '.webp' : '.png'} to keep it.`));
 }
@@ -304,15 +342,17 @@ if (!existsSync(join(DIST, 'index.html'))) fail(`The built app is missing at ${D
 // ---------------------------------------------------------------- ffmpeg (fallback only)
 
 let ffmpegPath;
-async function ffmpeg(reason) {
+async function ffmpeg(reason, bundledFirst = false) {
   if (ffmpegPath) return ffmpegPath;
-  if (spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0) return (ffmpegPath = 'ffmpeg');
+  const systemAvailable = () => spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+  if (!bundledFirst && systemAvailable()) return (ffmpegPath = 'ffmpeg');
   try {
     const mod = await import('ffmpeg-static');
     if (mod.default && existsSync(mod.default)) return (ffmpegPath = mod.default);
   } catch {
     // optional dependency
   }
+  if (bundledFirst && systemAvailable()) return (ffmpegPath = 'ffmpeg');
   throw new Error(`${reason} needs ffmpeg. Install it (winget install ffmpeg, brew install ffmpeg, or https://ffmpeg.org/download.html) and try again.`);
 }
 
@@ -366,6 +406,13 @@ const MIME = {
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
   '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.flac': 'audio/flac',
 };
 
 /** Serves the built app, generated frames under /__media/, and the selected input files. */
@@ -493,14 +540,47 @@ async function prepareMedia({ input, config }, index) {
   return { kind: image ? 'image' : 'video', url };
 }
 
-const total = scenes.reduce((sum, { config }) => sum + Math.max(1, Math.round(config.duration * fps)), 0);
+let total = scenes.reduce((sum, { config }) => sum + Math.max(1, Math.round(config.duration * fps)), 0);
 
 try {
   const shot = reel ? `${scenes.length}-scene reel (${transition})` : `${o.preset} shot, ${o.device}`;
   console.log(`\n  ${c.bold('mockreel')}  ${shot}, ${width}×${height} at ${fps} fps, ${reel ? Number((total / fps).toFixed(3)) : duration} s\n`);
   browser = await launchBrowser();
 
-  // 1. Prepare media files and captures. The browser loads them one scene at a time.
+  // Resolve music timing before capturing URLs so every scene has enough source frames.
+  server = await serve(tmp, inputFiles);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+  page.on('pageerror', (e) => console.error(c.err('\n  Page error: ') + e.message));
+  await page.exposeFunction('__mockreelProgress', (done, total) => bar('Rendering', done / total, `${done} of ${total} frames`));
+  await page.goto(`${base}/index.html?headless`);
+  await page.waitForFunction(() => window.mockreel?.ready === true, null, { timeout: 30_000 });
+  if (music) {
+    const { file, ...settings } = music;
+    inputFiles.set('/__song', file);
+    try {
+      await page.evaluate(() => window.mockreel.loadSong('/__song'));
+    } catch {
+      const bin = await ffmpeg('Decoding this music file', true);
+      try {
+        await run(bin, ['-v', 'error', '-i', file, '-map', '0:a:0', '-c:a', 'pcm_f32le', '-ar', '48000', join(tmp, 'decoded.wav')]);
+      } catch (err) {
+        throw new Error(`Could not decode music "${basename(file)}": ${err.message}`);
+      }
+      step('Decoded', `${basename(file)} to WAV with ffmpeg`);
+      await page.evaluate(() => window.mockreel.loadSong('/__media/decoded.wav'));
+    }
+    const info = await page.evaluate(opts => window.mockreel.prepareSong(opts), { ...settings, fps, scenes: scenes.map(s => s.config) });
+    step('Music', `${info.bpm ? info.bpm.toFixed(2) + ' BPM' : 'No beat grid detected'}, start ${info.start.toFixed(3)} s`);
+    if (info.lengths.some((v, i) => v !== scenes[i].config.duration)) {
+      let end = 0;
+      const joins = info.lengths.slice(0, -1).map(length => (end += length).toFixed(3));
+      step('Synced', `lengths ${info.lengths.map(s => s.toFixed(3)).join(', ')} s${joins.length ? '; joins ' + joins.join(', ') + ' s' : ''}`);
+    }
+    scenes.forEach((s, i) => { s.config.duration = info.lengths[i]; });
+    duration = info.lengths[0];
+    total = info.lengths.reduce((sum, sec) => sum + Math.max(1, Math.round(sec * fps)), 0);
+  }
   const prepared = [];
   for (const [i, scene] of scenes.entries()) {
     try {
@@ -511,14 +591,11 @@ try {
     }
   }
 
-  // 2. Boot the renderer.
-  server = await serve(tmp, inputFiles);
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
-  page.on('pageerror', (e) => console.error(c.err('\n  Page error: ') + e.message));
-  await page.exposeFunction('__mockreelProgress', (done, total) => bar('Rendering', done / total, `${done} of ${total} frames`));
-  await page.goto(`${base}/index.html?headless`);
-  await page.waitForFunction(() => window.mockreel?.ready === true, null, { timeout: 30_000 });
+  async function saveResult(result, path) {
+    const parts = [];
+    for (let i = 0; i < result.chunks; i++) parts.push(Buffer.from(await page.evaluate(n => window.mockreel.readChunk(n), i), 'base64'));
+    writeFileSync(path, Buffer.concat(parts));
+  }
   await page.evaluate((cfg) => window.mockreel.setup(cfg), {
     ...(reel ? {} : prepared[0].config),
     width,
@@ -559,9 +636,7 @@ try {
       const res = reelRequest
         ? await page.evaluate((opts) => window.mockreel.encodeReel(opts), { ...reelRequest, format, alpha })
         : await page.evaluate((opts) => window.mockreel.encode(opts), { format, fps, duration, alpha });
-      const parts = [];
-      for (let i = 0; i < res.chunks; i++) parts.push(Buffer.from(await page.evaluate((n) => window.mockreel.readChunk(n), i), 'base64'));
-      writeFileSync(out, Buffer.concat(parts));
+      await saveResult(res, out);
       step('Rendered', `${total} frames, encoded in the browser at ${(total / (res.ms / 1000)).toFixed(0)} fps`);
     } else {
       const bin = await ffmpeg(format ? 'Encoding this format' : `Writing ${outExt.slice(1).toUpperCase()}`);
@@ -578,7 +653,13 @@ try {
         '.gif': ['-vf', `fps=${Math.min(fps, 30)},scale=${Math.min(width, 960)}:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a`, '-loop', '0'],
         '.webp': ['-c:v', 'libwebp_anim', '-quality', '85', '-loop', '0'],
       }[outExt];
-      const ff = spawn(bin, ['-y', '-v', 'error', '-f', 'image2pipe', '-c:v', frameFormat === 'png' ? 'png' : 'mjpeg', '-framerate', String(fps), '-i', '-', ...enc, out], {
+      const audioArgs = [];
+      if (music) {
+        const wav = join(tmp, 'mix.wav');
+        await saveResult(await page.evaluate(s => window.mockreel.mixSong(s), total / fps), wav);
+        audioArgs.push('-i', wav, '-map', '0:v:0', '-map', '1:a:0', '-c:a', outExt === '.webm' ? 'libopus' : 'aac', '-b:a', '192k');
+      }
+      const ff = spawn(bin, ['-y', '-v', 'error', '-f', 'image2pipe', '-c:v', frameFormat === 'png' ? 'png' : 'mjpeg', '-framerate', String(fps), '-i', '-', ...audioArgs, ...enc, out], {
         stdio: ['pipe', 'ignore', 'pipe'],
       });
       let ffErr = '';
