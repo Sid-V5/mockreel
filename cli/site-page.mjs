@@ -75,7 +75,7 @@ function hideOverlays(selector) {
     if (css.position !== 'fixed' && css.position !== 'sticky') return;
     const box = el.getBoundingClientRect();
     if (box.height > 28 && box.bottom >= innerHeight * .87 && box.top > innerHeight * .35 ||
-      css.position === 'fixed' && box.width > innerWidth * .55 && /cookie|consent|newsletter/i.test(el.innerText?.slice(0, 500))) {
+      css.position === 'fixed' && /cookie|consent|newsletter/i.test(el.innerText?.slice(0, 500))) {
       el.setAttribute('data-mockreel-hidden', '');
     }
   };
@@ -155,16 +155,59 @@ export async function withSitePage(browser, url, viewport, mobile, visit, init, 
   } finally { await ctx.close(); }
 }
 
+// Run in the live page. Screenshot DPR changes pixel count, not DOM or mouse coordinates.
+export function visibleTarget({ selector, action = false }) {
+  const el = document.querySelector(selector);
+  if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) ||
+      el.closest('[inert],[aria-hidden="true"]') || (action && el.matches(':disabled,[aria-disabled="true"]'))) return null;
+  const box = el.getBoundingClientRect();
+  if (box.width < 2 || box.height < 2) return null;
+  const text = document.createRange();
+  text.selectNodeContents(el);
+  const rects = action ? [box] : [...text.getClientRects()];
+  for (const rect of rects) {
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (right - left < 4 || bottom - top < 4) continue;
+    const y = (top + bottom) / 2;
+    for (const fraction of [.5, .25, .75]) {
+      const x = left + (right - left) * fraction;
+      if (el.contains(document.elementFromPoint(x, y))) return {
+        x: x / innerWidth, y: y / innerHeight, scrollY, dpr: devicePixelRatio,
+        box: { left: box.left, top: box.top, width: box.width, height: box.height },
+      };
+    }
+  }
+  return null;
+}
+
 export function measurePage() {
   const tidy = s => s?.replace(/\s+/g, ' ').trim() || '';
+  const junk = /^(?:home|welcome|menu|loading|untitled|sign in|log in)$|cookie|consent|privacy preferences/i;
+  const chrome = 'nav,aside,footer,[role="navigation"],[role="dialog"],[data-mockreel-hidden]';
+  const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    !el.closest(chrome + ',[inert],[aria-hidden="true"]');
   const meta = key => tidy(document.querySelector('meta[property="' + key + '"],meta[name="' + key + '"]')?.content);
-  const h1 = document.querySelector('h1');
-  const fullTitle = meta('og:title') || tidy(document.title) || tidy(h1?.innerText) || location.hostname;
-  // "Brand: tagline" titles read as a headline and a subtitle; the whole string is too long for one line.
-  const [, brand, tagline] = fullTitle.match(/^(.{1,24}?)\s*(?:[:|–—]|\s-)\s+(.{8,64})$/) || [];
+  const h1 = [...document.querySelectorAll('h1')].find(el => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.top < innerHeight && box.bottom > 0 &&
+      box.left < innerWidth && box.right > 0 && visible(el) && !junk.test(tidy(el.innerText));
+  });
+  const primary = [meta('og:title'), tidy(document.title), tidy(h1?.innerText)].filter(text => text && !junk.test(text));
+  const fullTitle = primary.find(text => text.length <= 92) || location.hostname;
+  const [, brand, tagline] = fullTitle.match(/^(.{1,28}?)\s*(?:[:|\u2013\u2014]|\s-)\s+(.{8,90})$/) || [];
   const title = brand || fullTitle;
-  const description = tagline || meta('og:description') || meta('description');
-  const subtitle = (description.match(/^.{1,96}(?:[.!?](?=\s|$)|$)/)?.[0] || description.slice(0, 94).replace(/\s+\S*$/, '') + '…');
+  const description = [tagline, meta('og:description'), meta('description')].find(text => text && !junk.test(text)) || '';
+  const sentence = description.match(/^.{1,100}?[.!?](?=\s|$)/)?.[0];
+  const subtitle = sentence || (description.length <= 100 ? description : '');
+  function selector(el) {
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
+    const path = [];
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      path.unshift(node.localName + ':nth-child(' + ([...node.parentElement.children].indexOf(node) + 1) + ')');
+    }
+    return ['body', ...path].join(' > ');
+  }
   const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
   function rgb(css) {
     if (!css || !CSS.supports('color', css)) return null;
@@ -188,44 +231,34 @@ export function measurePage() {
     return [...colors].sort((a, b) => b[1] - a[1])[0][0].split(',').map(Number);
   }
 
+
   function primaryAction() {
-    let cta = null, best = -Infinity;
+    const actions = [];
     for (const el of document.querySelectorAll('button,a[href],[role="button"]')) {
       const box = el.getBoundingClientRect(), css = getComputedStyle(el);
-      const x = box.x + box.width / 2, y = box.y + box.height / 2;
       const label = tidy(el.innerText || el.getAttribute('aria-label'));
-      if (!label || /cookie|consent|sign in|log in|accept terms/i.test(label) || el.closest('form') ||
-        box.width < 35 || box.height < 18 || css.opacity === '0' || !el.contains(document.elementFromPoint(x, y))) continue;
-      const score = (el.closest('header,nav') ? -5 : 2) + (rgb(css.backgroundColor) ? 4 : 0) +
-        (el.matches('button,[role="button"]') ? 2 : 0) + Math.min(3, box.width * box.height / 4000);
-      if (score > best) { best = score; cta = { x: x / innerWidth, y: y / innerHeight, label }; }
+      if (!visible(el) || el.closest('form,header') || el.matches(':disabled,[aria-disabled="true"]') ||
+          !label || junk.test(label) || box.width < 35 || box.height < 18 || box.top < 0 || box.bottom > innerHeight ||
+          !el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) continue;
+      const score = (rgb(css.backgroundColor) ? 4 : 0) + (el.matches('button,[role="button"]') ? 2 : 0) +
+        (/start|try|demo|explore|launch|download|get/i.test(label) ? 3 : 0) + Math.min(3, box.width * box.height / 4000);
+      actions.push({ selector: selector(el), label, score });
     }
-    return cta;
+    return actions.sort((a, b) => b.score - a.score)[0];
   }
 
   const maxY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-  function featureSections() {
-    const sections = [];
-    for (const el of document.querySelectorAll('h2,main h3,section,article,[role="region"],main > div')) {
-      if (el.closest('footer,nav,aside')) continue;
-      const heading = el.matches('h2,h3') ? el : el.querySelector('h2,h3') || el;
-      const box = heading.getBoundingClientRect(), label = tidy(heading.innerText).slice(0, 90);
-      if (!label || box.width < 40 || !box.height || (heading === el && !el.matches('h2,h3') && box.height < innerHeight * .45)) continue;
-      const y = Math.min(maxY, Math.max(0, Math.round(box.top - innerHeight * .20)));
-      if (y < innerHeight * .45) continue;
-      const score = (heading.matches('h2') ? 4 : 0) + (el.closest('main') ? 2 : 0) +
-        (/pricing|contact|faq/i.test(label) ? -3 : 0) + Math.min(2, parseFloat(getComputedStyle(heading).fontSize) / 32);
-      sections.push({
-        label, y, score, x: Math.min(.85, Math.max(.15, (box.left + Math.min(box.width / 2, 220)) / innerWidth)),
-        headingY: Math.min(.85, Math.max(.15, (box.top - y + Math.min(box.height / 2, 50)) / innerHeight))
-      });
-    }
-    const selected = [];
-    for (const section of sections.sort((a, b) => b.score - a.score || a.y - b.y)) {
-      if (selected.every(other => Math.abs(other.y - section.y) > innerHeight * .55)) selected.push(section);
-      if (selected.length === 3) break;
-    }
-    return selected.sort((a, b) => a.y - b.y);
+  const sections = [];
+  for (const el of document.querySelectorAll('h2,main h3,[role="heading"][aria-level="2"]')) {
+    if (!visible(el) || ['fixed', 'sticky'].includes(getComputedStyle(el).position) || (el.closest('header') && !el.closest('main,article'))) continue;
+    const box = el.getBoundingClientRect(), label = tidy(el.innerText);
+    if (!label || junk.test(label) || label.length > 110 || box.width < 30 || box.height < 4) continue;
+    // Align the heading with the upper reading area, leaving room for a sticky bar.
+    const y = Math.min(maxY, Math.max(0, Math.round(box.top - innerHeight * .23)));
+    if (box.top < innerHeight * .96 || y < innerHeight * .40) continue;
+    const score = (el.matches('h2,[aria-level="2"]') ? 4 : 0) + (el.closest('main,article') ? 2 : 0) -
+      (/pricing|contact|faq|terms|privacy/i.test(label) ? 4 : 0);
+    sections.push({ selector: selector(el), label, y, score });
   }
 
   const background = heroBackground();
@@ -234,12 +267,13 @@ export function measurePage() {
   const text = document.createRange();
   text.selectNodeContents(hero);
   return {
-    title, subtitle: description ? subtitle : '', background, theme: rgb(meta('theme-color')) || background,
+    title, subtitle: subtitle === title ? '' : subtitle, brand: [meta('og:site_name'), brand].find(text => text && text.length <= 45 && !junk.test(text)),
+    background, theme: rgb(meta('theme-color')) || background,
     dark: background[0] * .2126 + background[1] * .7152 + background[2] * .0722 < 128,
-    sections: featureSections(), cta: primaryAction(), maxY,
+    sections: sections.sort((a, b) => b.score - a.score || a.y - b.y), cta: primaryAction(),
     layout: {
       width: innerWidth, overflow: document.documentElement.scrollWidth, heroWidth: box.width, heroHeight: box.height,
-      font: parseFloat(getComputedStyle(hero).fontSize), heroRight: box.right, heroLeft: box.left,
+      hasHeading: !!h1, font: parseFloat(getComputedStyle(hero).fontSize), heroRight: box.right, heroLeft: box.left,
       navItems: Array.from(document.querySelectorAll('nav, nav a')).filter(el => el.getClientRects().length).length,
       lines: text.getClientRects().length, contentHeight: document.documentElement.scrollHeight
     }

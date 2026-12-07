@@ -68,20 +68,24 @@ export function waveformPeaks(buffer: AudioBuffer, columns: number) {
 export function drawWaveform(canvas: HTMLCanvasElement, song: Song, peaks: Float32Array, start: number, duration: number) {
   const ctx = canvas.getContext('2d')!;
   const { width, height } = canvas;
+  const theme = getComputedStyle(canvas);
+  const ink = (name: string) => theme.getPropertyValue(name).trim();
+  const inRange = ink('--text');
+  const outside = ink('--control-line');
   const scale = width / song.buffer.duration;
   ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = '#303030';
+  ctx.fillStyle = ink('--raised');
   ctx.fillRect(start * scale, 0, duration * scale, height);
   const mid = height * 0.42;
   for (let x = 0; x < peaks.length; x++) {
     const h = Math.max(1, mid * peaks[x]);
-    ctx.fillStyle = x >= start * scale && x < (start + duration) * scale ? '#ddd' : '#777';
+    ctx.fillStyle = x >= start * scale && x < (start + duration) * scale ? inRange : outside;
     ctx.fillRect(x, mid - h, 1, 2 * h);
   }
-  ctx.fillStyle = '#666';
+  ctx.fillStyle = outside;
   for (const t of song.grid.beats) ctx.fillRect(Math.floor(t * scale), height - 6, 1, 6);
-  ctx.fillStyle = '#bbb';
+  ctx.fillStyle = ink('--text-2');
   for (const t of song.grid.downbeats) ctx.fillRect(Math.floor(t * scale), height - 12, 2, 12);
-  ctx.fillStyle = '#fff';
+  ctx.fillStyle = ink('--white');
   ctx.fillRect(Math.min(width - 2, Math.floor(start * scale)), 0, 2, height);
 }

@@ -281,6 +281,11 @@ export class VideoSource implements ScreenSource {
     return this.canvas;
   }
 
+  /** Wait for the requested paused frame before averaging its pixels. */
+  get seeking() {
+    return this.video?.seeking ?? false;
+  }
+
   private blit(source: CanvasImageSource | null = this.video) {
     if (!source) return;
     this.ctx.drawImage(source, 0, 0, this.canvas.width, this.canvas.height);
@@ -293,7 +298,7 @@ export class VideoSource implements ScreenSource {
     const target = wrapTime(t, this.duration);
     // Re-sync only on real drift; seeking a playing video every frame stutters.
     if (Math.abs(v.currentTime - target) > (v.paused ? 1 / 120 : 0.3)) v.currentTime = target;
-    if (!this.frameReady) return false;
+    if (!this.frameReady || v.seeking) return false;
     this.frameReady = false;
     this.blit();
     return true;

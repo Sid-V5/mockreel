@@ -71,11 +71,25 @@ const steps = [
   ['aspect 9:16', '[data-ref=aspect] [data-value="9:16"]'],
   ['aspect 16:9', '[data-ref=aspect] [data-value="16:9"]'],
 ];
+let openTab;
 for (const [name, selector] of steps) {
+  const control = page.locator(selector);
+  if (!(await control.isVisible())) {
+    if (name.startsWith('aspect')) {
+      await page.locator('[data-ref=format]').click();
+    } else {
+      const tab = name.startsWith('shot') ? 'Camera' : 'Look';
+      if (tab !== openTab) {
+        await page.getByRole('tab', { name: tab }).click();
+        openTab = tab;
+      }
+    }
+  }
   await phase(name);
   await page.click(selector);
   await page.waitForTimeout(1200);
 }
+if (await page.locator('#studio-format:popover-open').count()) await page.keyboard.press('Escape');
 await phase('play again');
 await page.waitForTimeout(4000);
 

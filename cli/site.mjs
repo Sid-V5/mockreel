@@ -1,5 +1,5 @@
-import { measurePage, withSitePage } from './site-page.mjs';
-import { clickFrame } from './site-motion.mjs';
+import { measurePage, visibleTarget, withSitePage } from './site-page.mjs';
+import { captureDensity, clickFrame } from './site-motion.mjs';
 
 const desktop = { width: 1280, height: 800 };
 const phone = { width: 390, height: 844 };
@@ -8,7 +8,7 @@ const round = value => Math.round(value * 1000) / 1000;
 
 function responsive(wide, narrow) {
   const a = wide.layout, b = narrow.layout;
-  return b.width <= phone.width + 2 && b.overflow <= phone.width + 8 && b.heroRight <= phone.width + 8 &&
+  return b.hasHeading && b.width <= phone.width + 2 && b.overflow <= phone.width + 8 && b.heroRight <= phone.width + 8 &&
     b.heroLeft >= -4 && b.heroWidth > 90 &&
     (b.heroHeight > a.heroHeight * 1.12 || b.font < a.font * .9 || b.navItems < a.navItems ||
       b.lines > a.lines || (b.heroWidth < a.heroWidth * .8 && b.contentHeight > a.contentHeight * 1.12));
@@ -25,82 +25,105 @@ function paper({ theme, dark, background }) {
   return '#' + tint.map(c => Math.round(c + ((dark ? 255 : 0) - c) * correction).toString(16).padStart(2, '0')).join('');
 }
 
-function tourCapture(page, cursorOn) {
-  const cursor = cursorOn && page.cta ? { x: round(page.cta.x), y: round(page.cta.y), at: .19 } : undefined;
-  const start = cursor ? .4 : .07;
-  const stops = [{ at: 0, y: 0 }, { at: start, y: 0 }];
-  const sections = page.sections.slice(0, cursor ? 2 : 3);
-  const positions = sections.map(section => section.y);
-  if (!positions.length && page.maxY > 80) positions.push(Math.min(page.maxY, desktop.height));
-  const span = (1 - start) / Math.max(1, positions.length);
-  for (const [i, y] of positions.entries()) {
-    stops.push({ at: round(start + (i + .54) * span), y, label: sections[i]?.label || 'Page detail' }, { at: round(start + (i + 1) * span), y });
-  }
-  return { viewport: desktop, stops, ...(cursor ? { cursor } : {}) };
+async function inspect(browser, input, options, viewport, mobile) {
+  const density = captureDensity(viewport, options.width, options.height, mobile ? 2 : 1.5);
+  return withSitePage(browser, input, viewport, mobile, async (page, tick) => {
+    const result = await page.evaluate(measurePage);
+    const cta = result.cta && await page.evaluate(visibleTarget, { selector: result.cta.selector, action: true });
+    const sections = [];
+    const labels = new Set();
+    for (const section of result.sections) {
+      const label = section.label.toLowerCase();
+      if (labels.has(label) || sections.some(other => Math.abs(other.y - section.y) < viewport.height * .64)) continue;
+      let hit;
+      for (const y of [section.y, Math.round(section.y - viewport.height * .14)]) {
+        await page.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), y);
+        await tick(200);
+        hit = await page.evaluate(visibleTarget, { selector: section.selector });
+        if (hit && hit.scrollY >= viewport.height * .4 &&
+          sections.every(other => Math.abs(other.y - hit.scrollY) >= viewport.height * .64)) break;
+        hit = null;
+      }
+      if (!hit) continue;
+      sections.push({ ...section, ...hit, y: hit.scrollY, headingY: hit.y });
+      labels.add(label);
+      if (sections.length === 3) break;
+    }
+    return { ...result, cta: cta && { ...result.cta, ...cta }, sections };
+  }, undefined, density);
 }
 
-function featurePlan(input, options, page) {
-  const title = options.title ?? page.title, subtitle = options.subtitle ?? page.subtitle;
-  const bg = options.bg ?? (page.dark ? 'mist' : 'iris');
-  const url = new URL(input);
-  const section = page.sections[0];
-  const target = { x: round(section?.x ?? .55), y: round(section?.headingY ?? .38) };
-  const scroll = section?.y ?? Math.min(page.maxY, desktop.height);
-  const cursor = options.cursor && page.cta ? { x: round(page.cta.x), y: round(page.cta.y), at: .34, to: target } : undefined;
-  const tour = round(options.length * .625);
-  const opening = round(options.length * .20);
-  const scene = { input, device: 'window', bg, zoom: options.zoom ?? 1 };
-  const stops = [{ at: 0, y: 0 }, { at: .48, y: 0 }, { at: .86, y: scroll, label: section?.label ?? 'Page detail' }, { at: 1, y: scroll }];
-  const focus = cursor ? [] : [{ ...target, at: round(tour * .62), scale: 1.5, hold: .15 }];
-  return { style: 'feature', transition: 'dip', scenes: [
-    { ...scene, preset: 'glide', title, subtitle, duration: opening, capture: { viewport: desktop } },
-    { ...scene, preset: 'focus', duration: tour, capture: { viewport: desktop, stops, ...(cursor ? { cursor } : {}) }, focus },
-    { ...scene, preset: 'focus', title, subtitle: url.host + url.pathname.replace(/\/$/, '') + url.search + url.hash,
-      duration: round(options.length - opening - tour), capture: { viewport: desktop } },
-  ] };
+function tourCapture(page, duration, feature, cursorOn) {
+  const action = cursorOn && page.cta;
+  const maxSections = feature ? (action ? 1 : 2) : 3;
+  const sections = page.sections.slice(0, Math.min(maxSections, Math.max(1, Math.floor((duration - 1) / 2))))
+    .sort((a, b) => a.y - b.y);
+  const cursor = action && duration >= (sections.length ? 5.5 : 3.8) ? {
+    x: round(action.x), y: round(action.y), at: round(1.35 / duration), selector: action.selector,
+  } : undefined;
+  if (!cursor && !sections.length) return null;
+  const first = cursor ? 0 : sections[0].y;
+  const stops = [{ at: 0, y: first, ...(!cursor && { label: sections[0].label }) }];
+  const upcoming = cursor ? sections : sections.slice(1);
+  const begin = cursor ? 3.3 : .75;
+  const last = sections.at(-1);
+  const zoom = last && (cursor ? feature && duration >= 8 : duration >= 4.2);
+  const settle = zoom ? (feature && duration >= 7 ? 3.75 : 2.65) : 1;
+  const hold = settle > 3 ? .85 : .28;
+  if (upcoming.length) {
+    const travel = (duration - begin - settle) / upcoming.length;
+    stops.push({ at: round(begin / duration), y: first });
+    for (const [i, section] of upcoming.entries()) {
+      const at = begin + travel * (i + 1);
+      stops.push({ at: round((at - (i === upcoming.length - 1 ? 0 : travel * .40)) / duration), y: section.y, label: section.label });
+      if (i < upcoming.length - 1) stops.push({ at: round(at / duration), y: section.y });
+    }
+  }
+  const at = upcoming.length ? duration - settle + .12 : .32;
+  const focus = zoom ? [{ at: round(at), x: round(last.x), y: round(last.headingY), scale: feature ? 1.65 : 1.55, hold }] : [];
+  return { capture: { viewport: desktop, stops, ...(cursor && { cursor }), ...(zoom && { target: last.selector }) }, focus };
 }
 
 export async function directSite(browser, input, options) {
-  const inspect = (viewport, mobile = false) => withSitePage(browser, input, viewport, mobile, p => p.evaluate(measurePage));
-  const wide = await inspect(desktop);
-  if (options.style === 'feature') return featurePlan(input, options, wide);
-  const opening = options.device;
-  const showMobile = options.mobile && options.scenes >= 4 && opening !== 'phone';
-  let mobile;
-  if (showMobile) {
-    try { mobile = await inspect(phone, true); }
+  const feature = options.style === 'feature';
+  const wide = await inspect(browser, input, options, desktop, false);
+  const tryPhone = options.device === 'phone' || (!feature && options.mobile && options.scenes >= 4 && options.length >= 13);
+  let phonePage;
+  if (tryPhone) {
+    try { phonePage = await inspect(browser, input, options, phone, true); }
     catch (err) { console.error('  Skipping phone shot: ' + err.message); }
   }
-  const bg = options.bg ?? paper(wide);
-  const title = options.title ?? wide.title, subtitle = options.subtitle ?? wide.subtitle;
-  const viewport = opening === 'phone' ? phone : opening === 'tablet' ? tablet : desktop;
-  const capture = tourCapture(wide, options.cursor);
-  const scenes = [
-    {
-      input, device: opening, preset: options.length >= 12 && opening === 'laptop' ? 'keynote' : 'hero',
-      bg, title, subtitle, zoom: options.zoom ?? .92, capture: { viewport }, duration: 4
-    },
-    { input, device: 'browser', preset: 'hero', bg, zoom: options.zoom ?? 1.14, capture, duration: 7 },
-  ];
-  if (mobile && responsive(wide, mobile)) {
-    scenes.push({ input, device: 'phone', preset: 'float', bg, capture: { viewport: phone }, duration: 3 });
-  }
+  const mobile = phonePage && responsive(wide, phonePage);
+  const device = options.device === 'phone' && !mobile ? 'laptop' : options.device ?? (feature ? 'window' : 'laptop');
+  const showPhone = mobile && device !== 'phone' && (wide.sections.length || (wide.cta && options.cursor));
+  const viewport = device === 'phone' ? phone : device === 'tablet' ? tablet : desktop;
+  const bg = options.bg ?? (feature ? (wide.dark ? 'mist' : 'iris') : paper(wide));
   const url = new URL(input);
+  const address = url.host + url.pathname.replace(/\/$/, '');
+  const end = Math.min(3.2, Math.max(1.8, options.length * .18));
+  const opening = Math.min(5, Math.max(1.8, options.length * .23));
+  const mobileTime = showPhone ? 2.6 : 0;
+  const available = options.length - end - opening - mobileTime;
+  // A single section without a CTA has enough motion for a shorter tour.
+  const sparse = !options.fixedLength && wide.sections.length + Number(!!(wide.cta && options.cursor)) === 1;
+  const tourTime = round(sparse ? Math.min(5.4, available) : available);
+  const tour = tourCapture(wide, tourTime, feature, options.cursor);
+  const scenes = [{
+    input, device, bg,
+    preset: options.preset ?? (device === 'window' ? 'glide' : device === 'laptop' && opening >= 3.4 ? 'keynote' : 'hero'),
+    title: options.title ?? wide.title, subtitle: options.subtitle ?? wide.subtitle,
+    zoom: options.zoom ?? .94, capture: { viewport }, duration: round(tour ? opening : options.fixedLength ? options.length - end : Math.min(5, options.length - end)),
+  }];
+  if (tour) scenes.push({ input, device: 'window', bg, preset: 'focus', zoom: options.zoom ?? 1.07, duration: tourTime, ...tour });
+  if (showPhone) scenes.push({ input, device: 'phone', bg, preset: 'float', capture: { viewport: phone }, duration: mobileTime });
+  const rest = round(options.length - scenes.reduce((sum, scene) => sum + scene.duration, 0));
+  // A short page still gets a readable opener and card; leave out an empty tour.
   scenes.push({
-    input, device: opening, preset: 'hero', bg, title, subtitle: url.host + url.pathname.replace(/\/$/, '') + url.search + url.hash,
-    zoom: options.zoom ?? .88, capture: { viewport }, duration: 3
+    input, device: 'window', preset: 'focus', bg, card: true, duration: Math.min(3.2, rest),
+    title: wide.brand || address,
+    subtitle: wide.brand && wide.brand !== address ? address : '',
   });
-  const weight = scenes.reduce((sum, scene) => sum + scene.duration, 0);
-  for (const scene of scenes) scene.duration = round(scene.duration * options.length / weight);
-  if (!capture.cursor) {
-    const section = wide.sections.at(Math.min(2, wide.sections.length - 1));
-    const target = section ? { x: section.x, y: section.headingY } : wide.cta || { x: .5, y: .36 };
-    scenes[1].focus = [{
-      at: round(scenes[1].duration * (section ? capture.stops.at(-2).at : .22)),
-      x: round(target.x), y: round(target.y), scale: 1.65, hold: .55
-    }];
-  }
-  return { style: 'product', transition: 'dip', scenes };
+  return { style: options.style, transition: 'dip', scenes };
 }
 
 export function validateCapture(value, input, label) {
@@ -110,7 +133,7 @@ export function validateCapture(value, input, label) {
   }
   const unit = n => Number.isFinite(n) && n >= 0 && n <= 1;
   if (!/^https?:\/\//i.test(input)) throw new Error(label + ' requires an HTTP(S) scene input.');
-  fields(value, ['viewport', 'stops', 'cursor'], label);
+  fields(value, ['viewport', 'stops', 'cursor', 'target'], label);
   fields(value.viewport, ['width', 'height'], label + ' viewport');
   for (const n of [value.viewport.width, value.viewport.height]) {
     if (!Number.isInteger(n) || n < 64 || n > 4096) throw new Error(label + ' viewport width and height must be integers from 64 to 4096.');
@@ -127,8 +150,11 @@ export function validateCapture(value, input, label) {
       last = stop.at;
     }
   }
+  const selector = text => typeof text === 'string' && text.length > 0 && text.length < 4096;
+  if (value.target !== undefined && !selector(value.target)) throw new Error(label + ' target must be a CSS selector.');
   if (value.cursor !== undefined) {
-    fields(value.cursor, ['x', 'y', 'at', 'to'], label + ' cursor');
+    fields(value.cursor, ['x', 'y', 'at', 'to', 'selector'], label + ' cursor');
+    if (value.cursor.selector !== undefined && !selector(value.cursor.selector)) throw new Error(label + ' cursor selector must be text.');
     const { x, y, at } = value.cursor;
     if (!unit(x) || !unit(y) || !unit(at) || at >= 1) throw new Error(label + ' cursor needs normalized x, y and click time at (0 to less than 1).');
     if (value.cursor.to !== undefined) {
@@ -147,11 +173,11 @@ export function clickFocus(cursor, duration, viewport, device, fps) {
   const crop = viewport.width / viewport.height / glass;
   const x = crop > 1 ? .5 + (cursor.x - .5) * crop : cursor.x;
   const y = crop < 1 ? cursor.y / crop : cursor.y;
-  if (x < 0 || x > 1 || y < 0 || y > 1) throw new Error('Capture cursor is outside the visible device screen. Adjust its position or viewport.');
-  if (cursor.to && device === 'window') {
-    const at = duration * .09;
-    return { at, x, y, scale: 1.55, hold: Math.max(0, duration - at - 2.1) };
-  }
-  return { at: Math.max(0, click - .75), x, y, scale: 1.85, hold: Math.min(.55, duration * .065) };
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  const at = click * .80; // the cursor arrives at .79 of the time to the click
+  const until = cursor.to && device === 'window' ? duration * .86 : click + .55;
+  const hold = Math.max(0, until - at - 1);
+  if (at + 2.25 + hold > duration) return null;
+  return { at, x, y, scale: 1.75, hold };
 }
 

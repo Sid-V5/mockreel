@@ -16,9 +16,9 @@ import { basename, dirname, extname, join, normalize, relative, resolve, sep } f
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { focusTuple, normalizeFocus } from './focus.mjs';
-import { clickFocus, directSite, validateCapture } from './site.mjs';
+import { directSite, validateCapture } from './site.mjs';
 import { captureSite, installFrameClock, paintFrame, startTimeline, tickFrame } from './site-capture.mjs';
-import { captureCount, captureDensity, captureFps, clickFrame } from './site-motion.mjs';
+import { captureCount, captureDensity, captureFps } from './site-motion.mjs';
 import { freezeClock } from './site-page.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -267,6 +267,7 @@ function shotConfig(settings, input, duration, rawFocus = flagFocus, label = 'Fo
     url: o.address ?? (isUrl(input) && URL.canParse(input) ? new URL(input).host : 'yourapp.com'),
     windowBar: titleBar ?? settings.windowBar ?? isUrl(input),
     siteCursor: null,
+    card: settings.card ?? false,
     duration,
   };
 }
@@ -309,7 +310,7 @@ function validateReel(spec, folder) {
   if (!Array.isArray(spec.scenes) || spec.scenes.length < 2 || spec.scenes.length > 8) fail('Reel scenes must be an array of 2 to 8 scenes.');
 
   const choices = { preset: Object.keys(PRESETS), device: DEVICES, bg: BACKDROPS, finish: FINISHES };
-  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus', 'capture', 'zoom', 'windowBar'];
+  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus', 'capture', 'zoom', 'windowBar', 'card'];
   const scenes = spec.scenes.map((scene, i) => {
     const label = `Scene ${i + 1}`;
     if (!isObject(scene)) fail(`${label} must be an object with an input.`);
@@ -330,6 +331,7 @@ function validateReel(spec, folder) {
     }
     const settings = { ...o, ...scene };
     if (scene.preset === undefined && !supplied.has('preset')) settings.preset = settings.device === 'window' ? 'glide' : 'keynote';
+    if (scene.card !== undefined && typeof scene.card !== 'boolean') fail(`${label} card must be boolean.`);
     if (scene.windowBar !== undefined && typeof scene.windowBar !== 'boolean') fail(`${label} windowBar must be boolean.`);
     if (scene.zoom !== undefined && !(typeof scene.zoom === 'number' && scene.zoom >= .8 && scene.zoom <= 1.25)) fail(label + ' zoom must be between 0.8 and 1.25.');
     for (const [field, allowed] of Object.entries(choices)) {
@@ -436,7 +438,10 @@ async function launchBrowser() {
   } catch {
     fail('playwright-core is missing. Reinstall with: npm install -g github:sid-v5/mockreel');
   }
-  const args = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader', '--use-angle=default', '--autoplay-policy=no-user-gesture-required'];
+  const softwareRendering = process.env.MOCKREEL_SOFTWARE_RENDERING === '1';
+  const args = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--enable-unsafe-swiftshader',
+    `--use-angle=${softwareRendering ? 'swiftshader' : 'default'}`, '--autoplay-policy=no-user-gesture-required'];
+  if (softwareRendering) args.push('--disable-accelerated-video-encode', '--disable-accelerated-video-decode');
   const attempts = o.browser ? [{ executablePath: o.browser }] : [{ channel: 'chrome' }, { channel: 'msedge' }, { channel: 'chromium' }, {}];
   const errors = [];
   for (const a of attempts) {
@@ -595,6 +600,7 @@ async function captureUrl(input, { device, duration }, folder) {
 }
 
 async function prepareMedia({ input, config, capture }, index) {
+  if (config.card) return { kind: 'demo' };
   if (capture) {
     const media = await captureSite(browser, input, config, capture, tmp, frameFolder(index), mediaFps, width, height,
       (done, count) => bar('Capturing', done / count));
@@ -621,7 +627,9 @@ try {
   if (site) {
     browser = await launchBrowser();
     const plan = await directSite(browser, initialInput, {
-      length, style: o.style, scenes: sceneLimit, device: o.device, cursor: !o['no-cursor'], mobile: !o['no-mobile'],
+      length, width, height, fixedLength: supplied.has('length'), style: o.style, scenes: sceneLimit,
+      device: supplied.has('device') ? o.device : undefined, preset: supplied.has('preset') ? o.preset : undefined,
+      cursor: !o['no-cursor'], mobile: !o['no-mobile'],
       zoom: supplied.has('zoom') ? zoom : undefined,
       bg: supplied.has('bg') ? o.bg : undefined, title: supplied.has('title') ? o.title : undefined,
       subtitle: supplied.has('subtitle') ? o.subtitle : undefined,
@@ -680,14 +688,9 @@ try {
   const prepared = [];
   for (const [i, scene] of scenes.entries()) {
     const { config, capture } = scene;
-    if (capture?.cursor) {
-      const click = clickFocus(capture.cursor, config.duration, capture.viewport, config.device, mediaFps);
-      config.focus = [...config.focus, click].sort((a, b) => a.at - b.at);
-      config.siteCursor = { ...capture.cursor, ...capture.viewport, click: clickFrame(capture.cursor.at, config.duration, mediaFps) / mediaFps };
-    }
     if (site) {
-      const detail = capture.stops ? ['tour', capture.cursor && 'CTA click', ...capture.stops.map(s => s.label)].filter(Boolean).join(' · ')
-        : i === 0 ? config.title : i === scenes.length - 1 ? config.subtitle : 'responsive layout';
+      const detail = capture?.stops ? ['tour', capture.cursor && 'CTA click', ...capture.stops.map(s => s.label)].filter(Boolean).join(' · ')
+        : i === 0 ? config.title : i === scenes.length - 1 ? (config.subtitle || config.title) : 'responsive layout';
       step(`Scene ${i + 1}`, `${config.duration.toFixed(2)}s · ${config.device} / ${config.preset} · ${detail}`);
     }
   }

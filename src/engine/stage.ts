@@ -5,7 +5,7 @@ import { sampleCursor, type SiteCursor } from '../../cli/site-motion.mjs';
 import { FocusMove, focusTrack } from './focus';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
 import { CURSOR_STYLE, CURSOR_UV, Device, GLINT, makeDevice, prepareCursor, type DeviceKind, type Finish } from './devices';
-import { DemoSource, FramesSource, type ScreenSource } from './media';
+import { DemoSource, FramesSource, VideoSource, type ScreenSource } from './media';
 import { clamp, easeOutCubic, easeOutQuint, range, smoother } from './motion';
 import { getPreset, type Shot } from './presets';
 import { StudioSet } from './studio-set';
@@ -26,6 +26,7 @@ export interface StageConfig {
   url: string;
   windowBar: boolean;
   siteCursor?: SiteCursor | null;
+  card?: boolean;
   duration: number;
   layout: TitleLayout;
   /** Camera framing: above 1 moves in, below 1 pulls back. */
@@ -440,7 +441,7 @@ export class Stage {
     this.cfg = cfg;
     if (cfg.siteCursor) prepareCursor();
     this.preset = getPreset(this.cfg.preset);
-    const kinds = this.preset.cast(this.cfg.device);
+    const kinds = cfg.card ? [] : this.preset.cast(cfg.device);
     const key = [kinds.join('+'), this.cfg.finish, this.cfg.url, this.cfg.windowBar].join('|');
     if (key !== this.castKey) {
       this.castKey = key;
@@ -452,7 +453,7 @@ export class Stage {
         this.scene.add(d);
       }
     }
-    const floating = kinds.length === 1 && kinds[0] === 'window';
+    const floating = cfg.card || (kinds.length === 1 && kinds[0] === 'window');
     const paperKey = `${cfg.background}|${floating}`;
     if (paperKey !== this.paperKey) this.setBackdrop(paperKey, floating);
     this.overlayDirty = this.textDirty = true;
@@ -567,10 +568,9 @@ export class Stage {
     this.cssWidth = cssWidth;
     this.cssHeight = cssHeight;
     this.ratio = pixelRatio;
-    this.width = Math.max(2, Math.round(cssWidth * pixelRatio));
-    this.height = Math.max(2, Math.round(cssHeight * pixelRatio));
-    this.renderer.setPixelRatio(pixelRatio);
-    this.renderer.setSize(cssWidth, cssHeight, false);
+    this.renderer.setDrawingBufferSize(cssWidth, cssHeight, pixelRatio);
+    this.width = this.canvas.width;
+    this.height = this.canvas.height;
     this.set.setSize(this.width, this.height);
     this.overlayDirty = this.textDirty = true; // the overlay is resized when it next has titles to draw
     return true;
@@ -664,6 +664,13 @@ export class Stage {
   }
 
   private draw(t: number) {
+    if (this.cfg.card) {
+      this.overlayOpacity = 1;
+      this.set.update(this.renderer, this.devices);
+      this.renderer.render(this.scene, this.camera);
+      this.drawOverlay(t);
+      return;
+    }
     this.overlayOpacity = 1 - this.pose(t);
     this.set.update(this.renderer, this.devices);
     this.renderer.render(this.scene, this.camera);
@@ -688,8 +695,8 @@ export class Stage {
    * across the aperture while shearing the frustum keeps the focus plane fixed, the way
    * a real lens does: everything nearer or farther smears into a soft disc.
    */
-  private drawSample(t: number, i: number) {
-    const [dt, ax, ay] = lensSample(i, _lens);
+  private drawSample(t: number, i: number, cinematic = true) {
+    const [dt, ax, ay] = lensSample(cinematic ? i : 0, _lens);
     const push = this.pose(t + dt * (0.5 / this.shutterFps));
     // Titles are composited once, at the centre of the shutter (sample zero).
     if (i === 0) this.overlayOpacity = 1 - push;
@@ -710,6 +717,13 @@ export class Stage {
       cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     }
     this.set.update(this.renderer, this.devices);
+    if (!cinematic) {
+      // Sharp mode samples neighboring subpixels with the same frozen camera and screen.
+      const projection = cam.projectionMatrix.elements;
+      projection[8] += (i % 2 ? 0.5 : -0.5) / this.width;
+      projection[9] += (i < 2 ? 0.5 : -0.5) / this.height;
+      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    }
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.scene, cam);
   }
@@ -742,10 +756,12 @@ export class Stage {
 
   /**
    * Progressive refinement for a paused preview: each call adds one sub-frame and shows
-   * the average so far, converging on exactly what export renders. Returns true when done.
+   * the average so far. Cinema uses the same shutter and lens samples as export.
    * `key` names everything that would change the picture; a new key starts over.
    */
-  refine(t: number, key: string, samples = REFINE_SAMPLES): boolean {
+  refine(t: number, key: string, cinematic: boolean): boolean {
+    if (this.cfg.card || (this.source instanceof VideoSource && this.source.seeking)) return true;
+    const samples = cinematic ? REFINE_SAMPLES : 4;
     const acc = this.accumulator();
     const full = `${key}|${t}|${this.width}x${this.height}`;
     if (full !== this.refineKey) {
@@ -753,9 +769,7 @@ export class Stage {
       acc.count = 0;
     }
     if (acc.count >= samples) return true;
-    this.source.tick?.(t);
-    if (this.usesMobileDemo()) this.mobileDemo!.tick(t);
-    this.drawSample(t, acc.count);
+    this.drawSample(t, acc.count, cinematic);
     acc.push(this.renderer);
     acc.show(this.renderer);
     this.drawOverlay(t);
@@ -763,15 +777,23 @@ export class Stage {
   }
 
   /** Fast path for live preview. */
-  renderLive(t: number) {
-    this.source.tick?.(t);
-    if (this.usesMobileDemo()) this.mobileDemo!.tick(t);
+  renderLive(t: number, paused = false) {
+    if (paused && this.source instanceof DemoSource) this.source.seek(t);
+    else this.source.tick?.(t);
+    if (this.usesMobileDemo()) {
+      if (paused) this.mobileDemo!.seek(t);
+      else this.mobileDemo!.tick(t);
+    }
     this.refineKey = '';
     this.draw(t);
   }
 
   /** Exact path for export: waits until the media shows precisely time t. */
   async renderExact(t: number, samples = this.samples) {
+    if (this.cfg.card) {
+      this.draw(t);
+      return;
+    }
     const slowFrames = samples > 1 && this.source instanceof FramesSource && this.source.fps < this.shutterFps ? this.source : undefined;
     if (!slowFrames) await this.source.seek(t);
     if (this.usesMobileDemo()) this.mobileDemo!.seek(t);
@@ -795,7 +817,7 @@ export class Stage {
     const { layout } = this.cfg;
     const wide = this.width / this.height;
     // Dive ends with the screen filling the frame, centred: a side title would push it off.
-    if (layout === 'above' || this.cfg.preset === 'dive') return false;
+    if (this.cfg.card || layout === 'above' || this.cfg.preset === 'dive') return false;
     if (layout === 'beside') return wide >= 0.99;
     return wide >= 1.3 && this.devices.every((d) => d.portrait);
   }
@@ -836,9 +858,9 @@ export class Stage {
     } else {
       const unit = Math.min(w, h * 1.25);
       const maxW = w * 0.86;
-      const t = title ? fitBlock(c, title, setTitleFont, Math.round(unit * 0.054), maxW, [[1, 0.78], [2, 0.6], [3, 0.5]], 1.1) : null;
-      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(unit * 0.027), maxW * 0.92, [[1, 0.85], [2, 0.75]], 1.4) : null;
-      const titleY = h * (low ? 0.245 : 0.104);
+      const t = title ? fitBlock(c, title, setTitleFont, Math.round(unit * (this.cfg.card ? 0.09 : 0.054)), maxW, [[1, 0.78], [2, 0.6], [3, 0.5]], 1.1) : null;
+      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(unit * (this.cfg.card ? 0.043 : 0.027)), maxW * 0.92, [[1, 0.85], [2, 0.75]], 1.4) : null;
+      const titleY = h * (this.cfg.card ? (t && sub ? 0.47 : 0.52) : low ? 0.245 : 0.104);
       const lastTitle = t ? titleY + (t.lines.length - 1) * t.lead : titleY;
       const subY = t ? lastTitle + (sub ? sub.size * 1.68 : 0) : titleY;
       const edge = sub ? subY + (sub.lines.length - 1) * sub.lead + sub.size * 0.62
@@ -880,8 +902,8 @@ export class Stage {
     const text = this.layoutText();
     // Words rise out of a mask one after another; the subtitle follows the last word.
     const words = text?.words.length ?? 0;
-    const subStart = TITLE_START + words * WORD_STAGGER + 0.2;
-    const done = t >= subStart + 0.9;
+    const subStart = this.cfg.card ? 0 : TITLE_START + words * WORD_STAGGER + 0.2;
+    const done = this.cfg.card || t >= subStart + 0.9;
     const opacity = this.overlayOpacity;
     const time = !text || done ? -1 : t;
     if (!this.overlayDirty && time === this.paintedTime && opacity === this.paintedOpacity) return;
@@ -926,7 +948,7 @@ export class Stage {
           lastY = word.y;
         }
         const start = TITLE_START + i * WORD_STAGGER;
-        const k = easeOutQuint(range(t, start, start + 0.95));
+        const k = this.cfg.card ? 1 : easeOutQuint(range(t, start, start + 0.95));
         if (k > 0) {
           ctx.globalAlpha = opacity * Math.min(1, k * 1.6);
           ctx.fillText(word.value, word.x, word.y + (1 - k) * b.size * 0.9, word.width);
@@ -936,7 +958,7 @@ export class Stage {
     }
     if (text.sub) {
       const b = text.sub;
-      const k = easeOutCubic(range(t, text.title ? subStart : TITLE_START, (text.title ? subStart : TITLE_START) + 0.9));
+      const k = this.cfg.card ? 1 : easeOutCubic(range(t, text.title ? subStart : TITLE_START, (text.title ? subStart : TITLE_START) + 0.9));
       ctx.globalAlpha = opacity * k * 0.91;
       ctx.textAlign = text.beside ? 'left' : 'center';
       setSubFont(ctx, b.size);
