@@ -1,0 +1,44 @@
+name: Refresh the README hero
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: mockreel-readme-hero
+
+jobs:
+  hero:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ github.token }}
+      - uses: sid-v5/mockreel@v1
+        id: render
+        with:
+          mode: site
+          url: https://yourapp.example
+          format: gif
+          size: '640x360'
+          fps: '15'
+          readme-hero: docs/hero.gif
+      - name: Commit an updated hero
+        shell: bash
+        env:
+          HERO_PATH: ${{ steps.render.outputs.path }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git add -- "$HERO_PATH"
+          if git diff --cached --quiet -- "$HERO_PATH"; then
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Refresh README hero [skip ci]' -- "$HERO_PATH"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"

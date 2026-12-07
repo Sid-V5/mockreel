@@ -1,0 +1,20 @@
+name: Attach a launch video
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  film:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: sid-v5/mockreel@v1
+        with:
+          mode: site
+          url: https://yourapp.example
+          output: mockreel/launch.mp4
+          release-asset: 'true'

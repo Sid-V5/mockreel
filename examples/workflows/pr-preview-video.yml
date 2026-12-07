@@ -1,0 +1,89 @@
+name: Film a PR preview
+
+on:
+  deployment_status:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # For Vercel or Netlify integrations that publish a GitHub preview deployment status.
+  deployment:
+    if: >-
+      github.event_name == 'deployment_status' &&
+      github.event.deployment_status.state == 'success' &&
+      contains(github.event.deployment_status.environment || github.event.deployment.environment, 'preview') &&
+      (github.event.deployment_status.environment_url || github.event.deployment_status.target_url)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: sid-v5/mockreel@v1
+        id: render
+        with:
+          mode: site
+          style: feature
+          url: ${{ github.event.deployment_status.environment_url || github.event.deployment_status.target_url }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mockreel-deployment
+          path: ${{ steps.render.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  # For apps you can build and serve on the runner.
+  local:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: mockreel-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start the preview and wait for it
+        shell: bash
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 > "$RUNNER_TEMP/mockreel-preview.log" 2>&1 &
+          if ! node --input-type=module <<'NODE'
+          const url = 'http://127.0.0.1:4173/';
+          for (let attempt = 0; attempt < 40; attempt++) {
+            try {
+              const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+              if (response.ok) process.exit(0);
+            } catch {}
+            await new Promise(resolve => setTimeout(resolve, 500));
+          }
+          console.error('Preview server did not become ready at ' + url);
+          process.exit(1);
+          NODE
+          then
+            cat "$RUNNER_TEMP/mockreel-preview.log"
+            exit 1
+          fi
+      - uses: sid-v5/mockreel@v1
+        id: render
+        with:
+          mode: site
+          url: http://127.0.0.1:4173/
+          comment-on-pr: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
+          # For an inline GIF, also grant contents: write to this job.
+          # preview-branch: mockreel-previews
+      - if: github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mockreel-pr
+          path: ${{ steps.render.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0

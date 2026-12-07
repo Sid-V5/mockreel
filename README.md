@@ -43,7 +43,7 @@ mockreel reel launch.json -o revised.mp4
 | `--no-mobile` | Omit the optional phone scene | Check for responsive layout |
 | `--no-cursor` | Omit the pointer and its click | Show a pointer when a hero action is visible |
 | `--plan file.json` | Write an editable reel alongside the render | Print the plan |
-| `--device`, `--bg`, `--title`, `--subtitle` | Set the opening device, studio paper or opening copy | Laptop, theme-derived paper and page metadata |
+| `--device`, `--preset`, `--bg`, `--title`, `--subtitle` | Set the opening shot, studio paper or opening copy | Laptop, theme-derived paper and page metadata |
 
 Use the usual size, quality, fps, soundtrack and reel output options. A bare URL still makes a single scrolling shot.
 
@@ -150,6 +150,27 @@ as a fallback when the browser cannot decode or encode a format.
 | `--browser` | Path to Chrome, Edge or Chromium | found automatically |
 | `--sharp` | Skip motion blur and depth of field. About 8x faster, for drafts | |
 | `--ffmpeg` | Encode with ffmpeg instead of the browser | |
+
+## GitHub Action
+
+Add one step to an `ubuntu-latest` job to film a public site or a server started by an earlier step.
+
+```yaml
+- uses: sid-v5/mockreel@v1
+  id: mockreel
+  with:
+    mode: site
+    url: https://yourapp.example
+```
+
+Use `reel` with `reel: launch.json`, `video` with `input: recording.mp4`, or `still` with a `url` or an `input` (recording, image, or `demo`). For a site, `style: feature` directs a window tour. `device` and `preset` set the opening shot.
+The default is a 1280×720 MP4 at 30 fps, saved to `mockreel/<mode>.<ext>`. Set `format` to `webm` or `gif`, or use a matching extension in `output`. `still` mode makes a PNG. Use `steps.mockreel.outputs.path` in later steps and `steps.mockreel.outputs.still` when a PNG was made.
+
+- [Release video](examples/workflows/release-video.yml) attaches the render to a published release with `release-asset: 'true'` and `contents: write`. Reruns replace a same-named asset. Repositories with immutable releases must attach assets before publication. [GitHub release settings](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+- [PR preview video](examples/workflows/pr-preview-video.yml) shows both a Vercel or Netlify GitHub deployment status and a local preview server with an inline Node readiness check. On `pull_request`, `comment-on-pr: 'true'` uses `pull-requests: write` to update one comment with links to the render and PNG still. Those links download ZIP artifacts and follow the repository's artifact retention and access settings. To embed a GIF in a public repo, set `preview-branch` to a new branch name and grant `contents: write`. Mockreel creates an orphan branch for the previews. Deployment status runs and the example's fork PR runs publish artifacts.
+- [README hero](examples/workflows/readme-hero.yml) renders to `readme-hero: docs/hero.gif`, which takes precedence over `output`. The example workflow commits the GIF on a weekly schedule or manual run. Add it to your README and link back with `[Made with Mockreel](https://github.com/sid-v5/mockreel)`.
+
+The action uses the runner's Chrome and installs ffmpeg when needed. It forces SwiftShader and uses `--sharp` to skip motion blur and depth of field. A local 6-second site film at 1280×720 and 30 fps took 26.6 seconds with software rendering. Capture time varies with the site and runner.
 
 ## Music
 

@@ -16,6 +16,8 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 - Google Chrome or Microsoft Edge (or Chromium: `npx playwright install chromium`)
 - ffmpeg for `.avif`, `.gif`, `.mov` and animated `.webp` output or browser codec fallback (installed with Mockreel on most platforms)
 
+For GitHub CI, use **sid-v5/mockreel@v1** to render sites, reels, recordings or stills. See the [GitHub Action examples](https://github.com/sid-v5/mockreel#github-action).
+
 ## Workflow
 
 When announcing a feature, run `mockreel site <url> --style feature --plan feature.json -o feature.mp4`

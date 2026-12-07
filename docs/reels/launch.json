@@ -1,0 +1,33 @@
+{
+  "transition": "dip",
+  "scenes": [
+    { "input": "demo", "preset": "reveal", "bg": "black", "duration": 4 },
+    {
+      "input": "demo",
+      "preset": "keynote",
+      "title": "Meet Mockreel",
+      "subtitle": "Turn screen recordings into 3D launch videos",
+      "duration": 5,
+      "focus": [{ "at": 2.5, "x": 0.68, "y": 0.42, "scale": 1.8, "hold": 0.7 }]
+    },
+    {
+      "input": "demo",
+      "device": "window",
+      "preset": "glide",
+      "bg": "iris",
+      "windowBar": true,
+      "title": "Show the details",
+      "duration": 4
+    },
+    {
+      "input": "demo",
+      "device": "window",
+      "preset": "focus",
+      "bg": "iris",
+      "card": true,
+      "title": "Made with Mockreel",
+      "subtitle": "github.com/sid-v5/mockreel",
+      "duration": 3
+    }
+  ]
+}

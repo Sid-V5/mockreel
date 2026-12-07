@@ -1,0 +1,48 @@
+name: Mockreel launch reel
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          mode: reel
+          reel: docs/reels/launch.json
+          output: mockreel/mockreel-launch.mp4
+          release-asset: 'true'
+
+  artifact:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./
+        id: render
+        with:
+          mode: reel
+          reel: docs/reels/launch.json
+          output: mockreel/mockreel-launch.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mockreel-launch
+          path: ${{ steps.render.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0

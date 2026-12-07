@@ -1,0 +1,156 @@
+name: Mockreel
+description: Render 3D launch videos and stills from websites, recordings, and reels.
+branding:
+  icon: video
+  color: purple
+
+inputs:
+  mode:
+    description: Render a site, reel, video, or still.
+    default: site
+  url:
+    description: HTTP(S) URL for site mode or a single-shot still.
+  input:
+    description: Recording path for video mode, or a recording, image, or demo input for still mode.
+  reel:
+    description: Reel JSON path for reel mode.
+  style:
+    description: Site film style, product or feature.
+    default: product
+  device:
+    description: Mockreel device for single shots, the site opener, or reel scenes without a device.
+  preset:
+    description: Camera preset for single shots, the site opener, or reel scenes without a preset.
+  title:
+    description: Opening title or default title for reel scenes.
+  subtitle:
+    description: Opening subtitle or default subtitle for reel scenes.
+  size:
+    description: Output dimensions in pixels.
+    default: '1280x720'
+  fps:
+    description: Frames per second.
+    default: '30'
+  format:
+    description: mp4, webm, or gif. Defaults to the destination extension or mp4. Still mode writes PNG.
+  output:
+    description: Output file path. Defaults to mockreel/<mode>.<ext>.
+  node-version:
+    description: Node.js version to install.
+    default: '22'
+  comment-on-pr:
+    description: Upload artifacts and update a comment on pull_request events.
+    default: 'false'
+  preview-branch:
+    description: Dedicated orphan branch for inline PR GIF previews. Requires comment-on-pr and contents write access.
+  release-asset:
+    description: Attach the render to the release that triggered the workflow.
+    default: 'false'
+  readme-hero:
+    description: Render directly to this file, overriding output. The workflow can commit it separately.
+
+outputs:
+  path:
+    description: Path to the rendered file.
+    value: ${{ steps.render.outputs.path }}
+  still:
+    description: PNG path when a still or PR poster was made.
+    value: ${{ steps.render.outputs.still }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the runner and hash the lockfile
+      id: lock
+      shell: bash
+      env:
+        MOCKREEL_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        if [[ "$RUNNER_OS" != Linux ]]; then
+          echo "::error::Mockreel currently needs a Linux runner. Set runs-on to ubuntu-latest."
+          exit 1
+        fi
+        hash=$(sha256sum < "$MOCKREEL_ACTION_PATH/package-lock.json")
+        printf 'hash=%s\n' "${hash%% *}" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/mockreel-npm-cache
+        key: mockreel-npm-${{ runner.os }}-${{ runner.arch }}-${{ steps.lock.outputs.hash }}
+
+    - name: Install Mockreel
+      shell: bash
+      env:
+        MOCKREEL_ACTION_PATH: ${{ github.action_path }}
+        MOCKREEL_NPM_CACHE: ${{ runner.temp }}/mockreel-npm-cache
+      run: bash "$MOCKREEL_ACTION_PATH/action/install.sh"
+
+    - name: Render with Mockreel
+      id: render
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        MOCKREEL_ACTION_PATH: ${{ github.action_path }}
+        MODE: ${{ inputs.mode }}
+        URL: ${{ inputs.url }}
+        INPUT: ${{ inputs.input }}
+        REEL: ${{ inputs.reel }}
+        STYLE: ${{ inputs.style }}
+        DEVICE: ${{ inputs.device }}
+        PRESET: ${{ inputs.preset }}
+        TITLE: ${{ inputs.title }}
+        SUBTITLE: ${{ inputs.subtitle }}
+        SIZE: ${{ inputs.size }}
+        FPS: ${{ inputs.fps }}
+        FORMAT: ${{ inputs.format }}
+        OUTPUT: ${{ inputs.output }}
+        README_HERO: ${{ inputs.readme-hero }}
+        MOCKREEL_PR: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+        PREVIEW_BRANCH: ${{ inputs.preview-branch }}
+      run: node "$MOCKREEL_ACTION_PATH/action/render.mjs"
+
+    - name: Upload PR render
+      id: artifact
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.render.outputs.artifact-name }}
+        path: ${{ steps.render.outputs.artifact-path }}
+        if-no-files-found: error
+        compression-level: 0
+
+    - name: Upload PR still
+      id: poster
+      if: steps.render.outputs.still-artifact-path != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.render.outputs.artifact-name }}-still
+        path: ${{ steps.render.outputs.still-artifact-path }}
+        if-no-files-found: error
+        compression-level: 0
+
+    - name: Update the PR comment
+      if: inputs.comment-on-pr == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        MOCKREEL_ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+        MOCKREEL_ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
+        MOCKREEL_STILL_URL: ${{ steps.poster.outputs.artifact-url || steps.artifact.outputs.artifact-url }}
+        MOCKREEL_GIF: ${{ steps.render.outputs.gif }}
+        PREVIEW_BRANCH: ${{ inputs.preview-branch }}
+      run: node "$MOCKREEL_ACTION_PATH/action/publish.mjs" comment
+
+    - name: Attach the release asset
+      if: inputs.release-asset == 'true' && github.event_name == 'release'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        MOCKREEL_ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+        MOCKREEL_OUTPUT: ${{ steps.render.outputs.path }}
+      run: node "$MOCKREEL_ACTION_PATH/action/publish.mjs" release
