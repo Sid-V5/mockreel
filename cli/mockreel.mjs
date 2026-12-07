@@ -17,7 +17,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { focusTuple, normalizeFocus } from './focus.mjs';
 import { clickFocus, directSite, validateCapture } from './site.mjs';
-import { captureSite } from './site-capture.mjs';
+import { captureSite, installFrameClock, paintFrame, startTimeline, tickFrame } from './site-capture.mjs';
+import { captureCount, captureDensity, captureFps, clickFrame } from './site-motion.mjs';
+import { freezeClock } from './site-page.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST = resolve(HERE, '../dist');
@@ -34,10 +36,13 @@ const PRESETS = {
   flip: { duration: 5, blurb: 'Winds up, flips around to face you, then settles as the camera pushes in.' },
   dive: { duration: 5, blurb: 'Flies into the screen until it fills the frame.' },
   float: { duration: 6, blurb: 'A weightless tilt with a slow drift, made for landing pages.' },
+  glide: { duration: 6, blurb: 'Settles into a flat window with a slow drift.' },
+  tilt: { duration: 6, blurb: 'A calm three-dimensional angle eases toward the front.' },
+  focus: { duration: 6, blurb: 'A nearly flat view that leaves room for cursor-led close-ups.' },
   duo: { duration: 6, blurb: 'Your main device with a phone gliding in beside it.' },
 };
-const DEVICES = ['laptop', 'phone', 'tablet', 'browser'];
-const BACKDROPS = ['graphite', 'black', 'white', 'fog', 'sand', 'butter', 'sage', 'cobalt', 'red', 'transparent'];
+const DEVICES = ['laptop', 'phone', 'tablet', 'browser', 'window'];
+const BACKDROPS = ['graphite', 'black', 'white', 'fog', 'sand', 'butter', 'sage', 'cobalt', 'red', 'iris', 'peach', 'mist', 'transparent'];
 const FINISHES = ['silver', 'graphite', 'midnight', 'sand'];
 const LAYOUTS = ['auto', 'above', 'beside'];
 const isHex = (v) => /^#?[0-9a-f]{6}$/i.test(v);
@@ -73,6 +78,7 @@ ${c.bold('Options')}
       --layout <where>   title position: ${list(LAYOUTS)} ${c.dim('(auto: beside a phone in a landscape frame)')}
       --zoom <n>         camera framing, 0.8 (wider) to 1.25 (closer) ${c.dim('(1)')}
       --address <text>   address bar text for the browser device
+      --title-bar        show Window traffic lights; --no-title-bar hides them (default on for URLs)
       --focus <tuple>    push to at,x,y[,scale[,hold]] (repeatable, coordinates from top left)
   -a, --aspect <ratio>   ${list(Object.keys(ASPECTS))} ${c.dim('(16:9, phone 9:16)')}
   -q, --quality <q>      ${list(Object.keys(QUALITIES))} ${c.dim('(1080p)')}
@@ -92,6 +98,7 @@ ${c.bold('Options')}
       --browser <path>   Chrome, Edge or Chromium executable to use
       --ffmpeg           encode with ffmpeg instead of the browser's encoder
       --length <seconds> website film length, 6 to 60 (16)
+      --style <style>    product (default) or feature (window with a cursor-led tour)
       --scenes <n>       maximum website scenes, 3 to 5 (5)
       --no-mobile        omit the responsive phone shot
       --no-cursor        omit the website cursor and click
@@ -131,6 +138,7 @@ try {
       scenes: { type: 'string' },
       'no-mobile': { type: 'boolean' },
       'no-cursor': { type: 'boolean' },
+      style: { type: 'string', default: 'product' },
       plan: { type: 'string' },
       preset: { type: 'string', short: 'p', default: 'keynote' },
       device: { type: 'string', short: 'd', default: 'laptop' },
@@ -139,6 +147,8 @@ try {
       title: { type: 'string', short: 't', default: '' },
       subtitle: { type: 'string', short: 's', default: '' },
       address: { type: 'string' },
+      'title-bar': { type: 'boolean' },
+      'no-title-bar': { type: 'boolean' },
       focus: { type: 'string', multiple: true },
       aspect: { type: 'string', short: 'a' },
       layout: { type: 'string', default: 'auto' },
@@ -205,10 +215,14 @@ const supplied = new Set(parsed.tokens.filter(t => t.kind === 'option').map(t =>
 const length = Number(o.length ?? 16);
 const sceneLimit = Number(o.scenes ?? 5);
 const isUrl = (input) => /^https?:\/\//i.test(input);
-if (!site && ['length','scenes','no-mobile','no-cursor','plan'].some(key => supplied.has(key))) fail('Website options require the site command.');
+if (!site && ['length','scenes','no-mobile','no-cursor','plan','style'].some(key => supplied.has(key))) fail('Website options require the site command.');
+if (o['title-bar'] && o['no-title-bar']) fail('Use either --title-bar or --no-title-bar.');
+if (o.device === 'window' && !supplied.has('preset')) o.preset = 'glide';
+const titleBar = o['title-bar'] ? true : o['no-title-bar'] ? false : undefined;
 if (site) {
   if (positionals.length !== 2 || !URL.canParse(positionals[1]) || !isUrl(positionals[1])) fail('Usage: mockreel site <http(s) URL> [options].');
   if (!(length >= 6 && length <= 60)) fail('--length must be from 6 to 60 seconds.');
+  if (!['product', 'feature'].includes(o.style)) fail('--style must be product or feature.');
   if (!Number.isInteger(sceneLimit) || sceneLimit < 3 || sceneLimit > 5) fail('--scenes must be 3, 4 or 5.');
 }
 if (reel && positionals.length !== 2) fail('Usage: mockreel reel <file.json> [options].');
@@ -222,6 +236,7 @@ if (!(zoom >= 0.8 && zoom <= 1.25)) fail('--zoom must be between 0.8 and 1.25.')
 if (!FINISHES.includes(o.finish)) fail(`Unknown finish "${o.finish}". Try one of: ${list(FINISHES)}.`);
 const fps = Number(o.fps);
 if (!(fps >= 1 && fps <= 120)) fail('--fps must be between 1 and 120.');
+const mediaFps = captureFps(fps);
 let duration = o.duration ? Number(o.duration) : PRESETS[o.preset].duration;
 if (!(duration > 0 && duration <= 60)) fail('--duration must be between 0 and 60 seconds.');
 
@@ -250,6 +265,8 @@ function shotConfig(settings, input, duration, rawFocus = flagFocus, label = 'Fo
     layout: o.layout,
     zoom: Number(settings.zoom),
     url: o.address ?? (isUrl(input) && URL.canParse(input) ? new URL(input).host : 'yourapp.com'),
+    windowBar: titleBar ?? settings.windowBar ?? isUrl(input),
+    siteCursor: null,
     duration,
   };
 }
@@ -284,14 +301,15 @@ function readReel(file) {
 function validateReel(spec, folder) {
   if (!isObject(spec)) fail('Reel JSON must be an object with a scenes array and an optional transition.');
   for (const field of Object.keys(spec)) {
-    if (!['transition', 'scenes', 'music'].includes(field)) fail(`Reel field "${field}" is unknown. Use transition, scenes or music.`);
+    if (!['transition', 'scenes', 'music', 'style'].includes(field)) fail(`Reel field "${field}" is unknown. Use transition, scenes, music or style.`);
   }
+  if (spec.style !== undefined && !['product', 'feature'].includes(spec.style)) fail('Reel style must be product or feature.');
   const transition = spec.transition === undefined ? 'cut' : spec.transition;
   if (transition !== 'cut' && transition !== 'dip') fail('Reel transition must be "cut" or "dip".');
   if (!Array.isArray(spec.scenes) || spec.scenes.length < 2 || spec.scenes.length > 8) fail('Reel scenes must be an array of 2 to 8 scenes.');
 
   const choices = { preset: Object.keys(PRESETS), device: DEVICES, bg: BACKDROPS, finish: FINISHES };
-  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus', 'capture', 'zoom'];
+  const fields = ['input', ...Object.keys(choices), 'title', 'subtitle', 'duration', 'focus', 'capture', 'zoom', 'windowBar'];
   const scenes = spec.scenes.map((scene, i) => {
     const label = `Scene ${i + 1}`;
     if (!isObject(scene)) fail(`${label} must be an object with an input.`);
@@ -311,6 +329,8 @@ function validateReel(spec, folder) {
       }
     }
     const settings = { ...o, ...scene };
+    if (scene.preset === undefined && !supplied.has('preset')) settings.preset = settings.device === 'window' ? 'glide' : 'keynote';
+    if (scene.windowBar !== undefined && typeof scene.windowBar !== 'boolean') fail(`${label} windowBar must be boolean.`);
     if (scene.zoom !== undefined && !(typeof scene.zoom === 'number' && scene.zoom >= .8 && scene.zoom <= 1.25)) fail(label + ' zoom must be between 0.8 and 1.25.');
     for (const [field, allowed] of Object.entries(choices)) {
       const value = settings[field];
@@ -533,35 +553,42 @@ async function captureUrl(input, { device, duration }, folder) {
   const portrait = device === 'phone';
   const [vw, vh] = (o.viewport ?? (portrait ? '390x844' : '1440x900')).split('x').map(Number);
   if (!(vw > 0 && vh > 0)) throw new Error('--viewport must look like 1440x900.');
+  const viewport = { width: vw, height: vh };
   const ctx = await browser.newContext({
-    viewport: { width: vw, height: vh },
-    deviceScaleFactor: portrait ? 3 : vw <= 1440 ? 1.5 : 1,
+    viewport,
+    deviceScaleFactor: captureDensity(viewport, width, height, portrait ? 3 : vw <= 1440 ? 1.5 : 1),
     isMobile: portrait,
     hasTouch: portrait,
     colorScheme: 'dark',
   });
   try {
     const page = await ctx.newPage();
+    const tick = await freezeClock(page);
+    await page.addInitScript(installFrameClock);
     bar('Capturing', 0, input);
     await page.goto(input, { waitUntil: 'networkidle', timeout: 45_000 }).catch(() => page.waitForLoadState('load'));
-    await page.waitForTimeout(800);
+    await tick(800);
     // Hide scrollbars so the capture looks native.
     await page.addStyleTag({ content: '::-webkit-scrollbar{display:none} html{scrollbar-width:none}' }).catch(() => {});
     const maxScroll = o['no-scroll'] ? 0 : await page.evaluate(() => Math.max(0, document.documentElement.scrollHeight - innerHeight));
-    const MEDIA_FPS = 30;
-    const count = Math.ceil(duration * MEDIA_FPS);
+    await page.evaluate(startTimeline);
+    const count = captureCount(duration, mediaFps);
     const scrollTo = Math.min(maxScroll, vh * 2.2);
+    const state = [0, 0];
     for (let i = 0; i < count; i++) {
-      const t = i / MEDIA_FPS;
+      if (i) await tickFrame(tick, i, mediaFps);
+      const t = i / mediaFps;
       // Hold the hero for 1.4 s, then glide down and ease out before the end.
       const k = Math.min(1, Math.max(0, (t - 1.4) / Math.max(0.5, duration - 2.2)));
       const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-      await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), Math.round(e * scrollTo));
+      state[0] = t * 1000;
+      state[1] = e * scrollTo;
+      await page.evaluate(paintFrame, state);
       await page.screenshot({ path: join(framesDir, `${String(i + 1).padStart(5, '0')}.jpg`), type: 'jpeg', quality: 90 });
       bar('Capturing', (i + 1) / count, `${i + 1} of ${count} frames`);
     }
     step('Captured', `${count} frames of ${new URL(input).host}`);
-    return { kind: 'frames', base: `/__media/${folder}`, count, fps: MEDIA_FPS, ext: 'jpg' };
+    return { kind: 'frames', base: `/__media/${folder}`, count, fps: mediaFps, ext: 'jpg' };
   } finally {
     await ctx.close();
   }
@@ -569,7 +596,7 @@ async function captureUrl(input, { device, duration }, folder) {
 
 async function prepareMedia({ input, config, capture }, index) {
   if (capture) {
-    const media = await captureSite(browser, input, config, capture, tmp, frameFolder(index),
+    const media = await captureSite(browser, input, config, capture, tmp, frameFolder(index), mediaFps, width, height,
       (done, count) => bar('Capturing', done / count));
     step('Captured', `${media.count} directed frames of ${new URL(input).host}`);
     return media;
@@ -594,11 +621,12 @@ try {
   if (site) {
     browser = await launchBrowser();
     const plan = await directSite(browser, initialInput, {
-      length, scenes: sceneLimit, device: o.device, cursor: !o['no-cursor'], mobile: !o['no-mobile'],
+      length, style: o.style, scenes: sceneLimit, device: o.device, cursor: !o['no-cursor'], mobile: !o['no-mobile'],
       zoom: supplied.has('zoom') ? zoom : undefined,
       bg: supplied.has('bg') ? o.bg : undefined, title: supplied.has('title') ? o.title : undefined,
       subtitle: supplied.has('subtitle') ? o.subtitle : undefined,
     });
+    if (titleBar !== undefined) for (const scene of plan.scenes) if (scene.device === 'window') scene.windowBar = titleBar;
     ({scenes, transition} = validateReel(plan, process.cwd()));
     total = scenes.reduce((sum, s) => sum + Math.max(1, Math.round(s.config.duration * fps)), 0);
     if (o.plan) {
@@ -653,8 +681,9 @@ try {
   for (const [i, scene] of scenes.entries()) {
     const { config, capture } = scene;
     if (capture?.cursor) {
-      const click = clickFocus(capture.cursor, config.duration, capture.viewport, config.device);
+      const click = clickFocus(capture.cursor, config.duration, capture.viewport, config.device, mediaFps);
       config.focus = [...config.focus, click].sort((a, b) => a.at - b.at);
+      config.siteCursor = { ...capture.cursor, ...capture.viewport, click: clickFrame(capture.cursor.at, config.duration, mediaFps) / mediaFps };
     }
     if (site) {
       const detail = capture.stops ? ['tour', capture.cursor && 'CTA click', ...capture.stops.map(s => s.label)].filter(Boolean).join(' · ')

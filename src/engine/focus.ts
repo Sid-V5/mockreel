@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import type { FocusZoom } from '../../cli/focus.mjs';
-import { clamp, lerp, range, smoother } from './motion';
+import { clamp, damped, lerp, range, smoother } from './motion';
 import type { Shot } from './presets';
 
-const PUSH = 0.6;
-const RELEASE = 0.7;
+const PUSH = 1;
+const AIM = 0.88;
+const RELEASE = 1.1;
 
 /** Keep following the outgoing point under the next push until the handoff is complete. */
 export function focusTrack(zooms: FocusZoom[]) {
@@ -20,6 +21,7 @@ export class FocusMove {
   private x = 0;
   private y = 0;
   private scale = 1;
+  private dolly = 0;
   private point = new THREE.Vector3();
   private aim = new THREE.Vector3();
   private direction = new THREE.Vector3();
@@ -28,17 +30,21 @@ export class FocusMove {
 
   sample(track: ReturnType<typeof focusTrack>, t: number) {
     let weight = 0;
+    let dolly = 0;
+    let scale = 0;
     for (let i = 0; i < track.length; i++) {
       const z = track[i];
       if (t <= z.at) break;
       if (t >= z.end) continue;
-      let w = smoother(range(t, z.at, z.at + PUSH));
-      if (!z.handoff && t > z.release) w = 1 - smoother(range(t, z.release, z.end));
+      const release = !z.handoff && t > z.release;
+      const w = release ? 1 - damped(range(t, z.release, z.end)) : damped(range(t, z.at, z.at + AIM));
+      const push = release ? w : damped(range(t, z.at, z.at + PUSH));
+      dolly = lerp(dolly, 1, push);
+      scale = lerp(scale, z.scale, push);
       if (w <= 0) continue;
       if (!weight || w === 1) {
         this.x = z.x;
         this.y = z.y;
-        this.scale = z.scale;
         weight = w;
         continue;
       }
@@ -46,23 +52,25 @@ export class FocusMove {
       const mix = w / weight;
       this.x = lerp(this.x, z.x, mix);
       this.y = lerp(this.y, z.y, mix);
-      this.scale = lerp(this.scale, z.scale, mix);
     }
+    this.dolly = dolly;
+    this.scale = dolly ? scale / dolly : 1;
     return clamp(weight);
   }
 
-  apply(shot: Shot, weight: number) {
+  apply(shot: Shot, weight: number, follow?: { x: number; y: number }) {
     const device = shot.devices[0];
     const mesh = device.screenMesh;
     mesh.updateWorldMatrix(true, false);
     const frame = device.screenFrame();
     // A closed laptop faces into its keyboard. Ease into the move as its lid opens.
-    if (device.kind === 'laptop') weight *= smoother(range(frame.normal.y, -0.82, -0.12));
+    const gate = device.kind === 'laptop' ? smoother(range(frame.normal.y, -0.82, -0.12)) : 1;
+    weight *= gate;
     if (!weight) return 0;
 
     const { camera } = shot;
     const bounds = mesh.geometry.boundingBox!;
-    this.point.set(lerp(bounds.min.x, bounds.max.x, this.x), lerp(bounds.max.y, bounds.min.y, this.y), 0).applyMatrix4(mesh.matrixWorld);
+    this.point.set(lerp(bounds.min.x, bounds.max.x, follow?.x ?? this.x), lerp(bounds.max.y, bounds.min.y, follow?.y ?? this.y), 0).applyMatrix4(mesh.matrixWorld);
     const baseDistance = camera.position.distanceTo(shot.focus);
     camera.getWorldDirection(this.direction);
     const depth = this.aim.subVectors(this.point, camera.position).dot(this.direction);
@@ -78,7 +86,7 @@ export class FocusMove {
     this.direction.lerp(this.front, weight);
     this.direction.y += 4 * weight * (1 - weight) * opposition;
     this.direction.normalize();
-    camera.position.copy(this.aim).addScaledVector(this.direction, lerp(baseDistance, distance, weight));
+    camera.position.copy(this.aim).addScaledVector(this.direction, lerp(baseDistance, distance, this.dolly * gate));
     camera.position.y = Math.max(camera.near * 2, camera.position.y);
     camera.lookAt(this.aim);
     shot.focus.lerp(this.point, weight);

@@ -10,7 +10,7 @@ function tool(name, description, properties, required) {
 }
 const tools = [
   tool('render_site', 'Direct a launch film from a website.', {
-    url: string, output: string, length: { type: 'number', minimum: 6, maximum: 60 }, music: string,
+    url: string, output: string, length: { type: 'number', minimum: 6, maximum: 60 }, music: string, style: { type: 'string', enum: ['product', 'feature'] },
   }, ['url', 'output']),
   tool('render_reel', 'Render an editable reel JSON file.', { reel_json_path: string, output: string }, ['reel_json_path', 'output']),
   tool('render', 'Render a single shot from a file, URL or demo.', {
@@ -23,7 +23,7 @@ function validateArgs(schema, args) {
   for (const key of schema.required) if (!Object.hasOwn(args, key)) throw new Error('Missing argument ' + key);
   for (const [key, value] of Object.entries(args)) {
     const rule = Object.hasOwn(schema.properties, key) && schema.properties[key];
-    if (!rule || typeof value !== rule.type || (rule.minLength && !value.trim()) ||
+    if (!rule || typeof value !== rule.type || (rule.minLength && !value.trim()) || (rule.enum && !rule.enum.includes(value)) ||
       (rule.type === 'number' && !(value >= rule.minimum && value <= rule.maximum))) throw new Error('Invalid argument ' + key);
   }
 }
@@ -42,7 +42,7 @@ async function render(name, args) {
     summary = 'Rendered single shot';
   }
   if (name === 'render_site' && (!URL.canParse(args.url) || !/^https?:\/\//i.test(args.url))) throw new Error('Expected an HTTP(S) website URL.');
-  for (const key of ['length', 'music', 'preset', 'device', 'bg', 'title']) {
+  for (const key of ['length', 'music', 'preset', 'device', 'bg', 'title', 'style']) {
     if (args[key] !== undefined) argv.push('--' + key + '=' + String(args[key]));
   }
   argv.push('--out=' + output);

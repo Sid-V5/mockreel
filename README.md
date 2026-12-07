@@ -37,6 +37,7 @@ mockreel reel launch.json -o revised.mp4
 
 | Website option | Effect | Default |
 | --- | --- | --- |
+| `--style` | `product` for a device launch or `feature` for a floating-window tour | `product` |
 | `--length` | Target film length in seconds, from 6 to 60 | 16 |
 | `--scenes` | Maximum scene count, from 3 to 5 | 5 |
 | `--no-mobile` | Omit the optional phone scene | Check for responsive layout |
@@ -46,18 +47,24 @@ mockreel reel launch.json -o revised.mp4
 
 Use the usual size, quality, fps, soundtrack and reel output options. A bare URL still makes a single scrolling shot.
 
-Directed captures warm the page's fonts and images, then sample it at 30 fps.
+Directed captures warm the page's fonts and images. Both types of URL capture
+sample at the render frame rate, up to 60 fps; at higher output rates the shutter
+can blend adjacent capture frames.
 Page timers, animation-frame callbacks and CSS animations advance between samples, so
 screenshot latency does not change their pace. If the timer clock is unavailable,
 the CLI reports the fallback and continues sampling CSS and animation-frame callbacks.
 
+### Feature videos
+
+Run `mockreel site https://yourapp.com --style feature -o feature.mp4` to announce a feature. The film opens on a floating app window, follows the cursor to a visible action, scrolls to a section, then closes with the URL. For a recording, use `mockreel recording.mp4 -d window -p focus -b iris -o feature.mp4` and add `--focus` points for the actions you want to show. The Window title bar is on for websites and off for recordings by default.
+
 ## What you get
 
-- **Four devices, modeled in code.** A laptop with real key caps and a hinge, a phone, a tablet and a browser window, in four finishes. Nothing to download or license.
-- **Eight camera moves.** Keynote, reveal, hero, turntable, flip, dive, float and duo. Each has one main move and one supporting move, eases like a camera on a slider, never bounces and never stops dead.
+- **Five devices, modeled in code.** A laptop with real key caps and a hinge, a phone, a tablet, a browser window and a floating app window. Nothing to download or license.
+- **Eleven camera moves.** Eight product shots plus Glide, Tilt and Focus for feature films.
 - **Rendered like film.** Every exported frame averages 8 sub-frames: a 180° shutter smears fast edges, and a lens with real depth of field softens the backdrop while the screen stays crisp. Stills use 24. Pause the preview and it refines to the same quality.
 - **Kinetic titles.** Words rise one by one from a masked line, the subtitle follows, and the camera keeps moving underneath.
-- **Studio light.** Soft contact shadows, a glossy floor on dark paper, a background light, and ten backdrops, one of them transparent, or any color you pick.
+- **Studio light.** Soft contact shadows, a glossy floor on dark paper, and solid, gradient, custom-color or transparent backdrops.
 - **Made to fit.** Titles wrap and shrink to fit the frame, and sit beside a phone in a landscape video instead of above it. A phone starts in 9:16. Zoom the camera in or out of any shot.
 - **Every format you post.** 16:9, 9:16, 1:1 and 4:5, from 720p to 4K, up to 120&nbsp;fps. MP4, WebM with transparency, ProRes 4444, animated AVIF for a README (a tenth the size of a GIF), GIF, or a PNG still.
 - **Frame-exact export.** Each frame is rendered at its exact time, so a slow machine takes longer but never drops a frame.
@@ -115,9 +122,9 @@ as a fallback when the browser cannot decode or encode a format.
 
 | Option | Values | Default |
 | --- | --- | --- |
-| `-p`, `--preset` | `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` | `keynote` |
-| `-d`, `--device` | `laptop` `phone` `tablet` `browser` | `laptop` |
-| `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`, or a color such as `"#1d3b2a"` | `graphite` |
+| `-p`, `--preset` | `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `glide` `tilt` `focus` `duo` | `keynote`, or `glide` for `window` |
+| `-d`, `--device` | `laptop` `phone` `tablet` `browser` `window` | `laptop` |
+| `-b`, `--bg` | `graphite` `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `iris` `peach` `mist` `transparent`, or a hex color | `graphite` |
 | `-f`, `--finish` | `silver` `graphite` `midnight` `sand` | `silver` |
 | `-t`, `--title` | Headline above the device | none |
 | `-s`, `--subtitle` | Smaller line under the title | none |
@@ -125,6 +132,7 @@ as a fallback when the browser cannot decode or encode a format.
 | `--zoom` | Camera framing, from `0.8` (wider) to `1.25` (closer) | `1` |
 | `--focus` | `at,x,y[,scale[,hold]]` in seconds and normalized screen coordinates. Repeat for more points. | No zooms |
 | `--address` | Address bar text for the browser device | the URL's host |
+| `--title-bar`, `--no-title-bar` | Show or hide the Window's traffic lights | On for URLs, off for files and demo |
 | `-a`, `--aspect` | `16:9` `9:16` `1:1` `4:5` | `16:9`, or `9:16` for a phone |
 | `-q`, `--quality` | `720p` `1080p` `1440p` `4k` | `1080p` |
 | `--size` | An exact size such as `1920x1080`, instead of aspect and quality | |
@@ -175,8 +183,8 @@ At 2.4 seconds, push in on the feature 72% across and 30% down the visible scree
 mockreel demo -p keynote --focus 2.4,0.72,0.3 -o feature.mp4
 ```
 
-The camera takes 0.6 seconds to move in, holds for 1.6 seconds by default, then
-eases back over 0.7 seconds. Scale defaults to 2.2× and accepts 1.5–4×. A hold
+The camera begins aiming just ahead of a 1-second push, holds for 1.6 seconds by
+default, then eases back over 1.1 seconds. Scale defaults to 2.2× and accepts 1.5–4×. A hold
 can be zero. Start each zoom before the clip ends. Overlapping zooms glide
 directly between points. In the studio, scrub to the moment, choose **Add at
 playhead** under **Focus**, then click the device screen or enter X and Y percentages.
@@ -264,6 +272,9 @@ For Cursor, add this server to `.cursor/mcp.json`:
 | `flip` | Turns from a rear three-quarter view to face you, then settles while the camera pushes in. | 5 s |
 | `dive` | Flies into the screen until it fills the frame, ready to cut to your footage. | 5 s |
 | `float` | A weightless tilt with a slow drift, made for landing pages. | 6 s |
+| `glide` | A slight tilt settles into a flat window with a slow drift. | 6 s |
+| `tilt` | A calm three-dimensional angle eases toward the front. | 6 s |
+| `focus` | A nearly flat view for screen details and cursor-led zooms. | 6 s |
 | `duo` | Your main device with a phone gliding in beside it, never touching it. | 6 s |
 
 ## Performance

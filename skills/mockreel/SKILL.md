@@ -18,11 +18,13 @@ encodes in the browser. No account, no API key, and nothing is uploaded.
 
 ## Workflow
 
-After shipping a feature, start its public landing page or local dev server and run
-`mockreel site <url> --plan launch.json -o launch.mp4`. This directs a complete
-film with a hero, a feature tour, a responsive phone shot when available, and an end card.
+When announcing a feature, run `mockreel site <url> --style feature --plan feature.json -o feature.mp4`
+for a floating window, cursor-led tour and end card. With a recording, use
+`-d window -p focus -b iris` and place focus points on the important actions.
+When launching a product, use the laptop/phone style: `mockreel site <url> --style product`
+(the default) or choose `-d laptop` / `-d phone` for a single shot.
 Review the video, edit the plan if needed, and replay with `mockreel reel launch.json -o revised.mp4`.
-With the stdio MCP server (`npx -y github:sid-v5/mockreel mcp`), call `render_site` with `url` and `output`.
+With the stdio MCP server (`npx -y github:sid-v5/mockreel mcp`), call `render_site` with `url`, `output` and optionally `style`.
 
 For individual shots or a reel assembled from recordings, use the workflow below.
 
@@ -65,6 +67,7 @@ For individual shots or a reel assembled from recordings, use the workflow below
 | Goal | Flags |
 | --- | --- |
 | Classic launch video | `-p keynote -d laptop` |
+| Announce a feature | `site <url> --style feature`, or `-d window -p glide -b iris` for a recording |
 | Highlight a feature on screen | `--focus 2.4,0.72,0.3` pushes in at 2.4 s, 72% across and 30% down. Append scale and hold seconds or repeat the flag for another feature. |
 | Dramatic opener | `-p reveal -b black` (lights come up on the device) |
 | Product shot for a landing page | `-p hero -b white` |
@@ -81,9 +84,9 @@ For individual shots or a reel assembled from recordings, use the workflow below
 | README or docs | `-o demo.avif` (smooth and small; use `-o demo.gif --size 960x540 --fps 20` where AVIF won't play) |
 | Social image or thumbnail | `-o og.png --size 1200x630 --at 4` |
 
-- Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `duo` (`mockreel presets` describes each)
-- Devices: `laptop` `phone` `tablet` `browser`
-- Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `transparent`, or any `#rrggbb`
+- Shots: `keynote` `reveal` `hero` `turntable` `flip` `dive` `float` `glide` `tilt` `focus` `duo` (`mockreel presets` describes each)
+- Devices: `laptop` `phone` `tablet` `browser` `window`
+- Backdrops: `graphite` (default) `black` `white` `fog` `sand` `butter` `sage` `cobalt` `red` `iris` `peach` `mist` `transparent`, or any `#rrggbb`
 - Finishes: `silver` (default) `graphite` `midnight` `sand`
 - Aspect: `16:9` (default; `9:16` for a phone) `9:16` `1:1` `4:5`. Quality: `720p` `1080p` (default) `1440p` `4k`, or `--size WxH`
 - Title position: `--layout auto` (default) `above` `beside`. Long titles wrap and shrink to fit.

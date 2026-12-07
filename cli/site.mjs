@@ -1,14 +1,10 @@
 import { measurePage, withSitePage } from './site-page.mjs';
+import { clickFrame } from './site-motion.mjs';
 
 const desktop = { width: 1280, height: 800 };
 const phone = { width: 390, height: 844 };
 const tablet = { width: 1024, height: 748 };
 const round = value => Math.round(value * 1000) / 1000;
-export const CAPTURE_FPS = 30;
-
-export function clickFrame(at, duration) {
-  return Math.min(Math.ceil(duration * CAPTURE_FPS) - 1, Math.ceil(at * duration * CAPTURE_FPS));
-}
 
 function responsive(wide, narrow) {
   const a = wide.layout, b = narrow.layout;
@@ -43,9 +39,31 @@ function tourCapture(page, cursorOn) {
   return { viewport: desktop, stops, ...(cursor ? { cursor } : {}) };
 }
 
+function featurePlan(input, options, page) {
+  const title = options.title ?? page.title, subtitle = options.subtitle ?? page.subtitle;
+  const bg = options.bg ?? (page.dark ? 'mist' : 'iris');
+  const url = new URL(input);
+  const section = page.sections[0];
+  const target = { x: round(section?.x ?? .55), y: round(section?.headingY ?? .38) };
+  const scroll = section?.y ?? Math.min(page.maxY, desktop.height);
+  const cursor = options.cursor && page.cta ? { x: round(page.cta.x), y: round(page.cta.y), at: .34, to: target } : undefined;
+  const tour = round(options.length * .625);
+  const opening = round(options.length * .20);
+  const scene = { input, device: 'window', bg, zoom: options.zoom ?? 1 };
+  const stops = [{ at: 0, y: 0 }, { at: .48, y: 0 }, { at: .86, y: scroll, label: section?.label ?? 'Page detail' }, { at: 1, y: scroll }];
+  const focus = cursor ? [] : [{ ...target, at: round(tour * .62), scale: 1.5, hold: .15 }];
+  return { style: 'feature', transition: 'dip', scenes: [
+    { ...scene, preset: 'glide', title, subtitle, duration: opening, capture: { viewport: desktop } },
+    { ...scene, preset: 'focus', duration: tour, capture: { viewport: desktop, stops, ...(cursor ? { cursor } : {}) }, focus },
+    { ...scene, preset: 'focus', title, subtitle: url.host + url.pathname.replace(/\/$/, '') + url.search + url.hash,
+      duration: round(options.length - opening - tour), capture: { viewport: desktop } },
+  ] };
+}
+
 export async function directSite(browser, input, options) {
   const inspect = (viewport, mobile = false) => withSitePage(browser, input, viewport, mobile, p => p.evaluate(measurePage));
   const wide = await inspect(desktop);
+  if (options.style === 'feature') return featurePlan(input, options, wide);
   const opening = options.device;
   const showMobile = options.mobile && options.scenes >= 4 && opening !== 'phone';
   let mobile;
@@ -82,7 +100,7 @@ export async function directSite(browser, input, options) {
       x: round(target.x), y: round(target.y), scale: 1.65, hold: .55
     }];
   }
-  return { transition: 'dip', scenes };
+  return { style: 'product', transition: 'dip', scenes };
 }
 
 export function validateCapture(value, input, label) {
@@ -110,22 +128,30 @@ export function validateCapture(value, input, label) {
     }
   }
   if (value.cursor !== undefined) {
-    fields(value.cursor, ['x', 'y', 'at'], label + ' cursor');
+    fields(value.cursor, ['x', 'y', 'at', 'to'], label + ' cursor');
     const { x, y, at } = value.cursor;
     if (!unit(x) || !unit(y) || !unit(at) || at >= 1) throw new Error(label + ' cursor needs normalized x, y and click time at (0 to less than 1).');
+    if (value.cursor.to !== undefined) {
+      fields(value.cursor.to, ['x', 'y'], label + ' cursor destination');
+      if (!unit(value.cursor.to.x) || !unit(value.cursor.to.y) || at >= .48) throw new Error(label + ' cursor destination needs normalized x and y and a click before .48.');
+    }
   }
   return value;
 }
 
-export function clickFocus(cursor, duration, viewport, device) {
-  const click = clickFrame(cursor.at, duration) / CAPTURE_FPS;
+export function clickFocus(cursor, duration, viewport, device, fps) {
+  const click = clickFrame(cursor.at, duration, fps) / fps;
   // The glass dimensions in devices.ts exclude the bezel. screenTexture
   // centers a horizontal crop and anchors a vertical crop to the top edge.
-  const glass = device === 'phone' ? .724 / 1.564 : device === 'tablet' ? 1.86 / 1.36 : 16 / 10;
+  const glass = device === 'window' ? viewport.width / viewport.height : device === 'phone' ? .724 / 1.564 : device === 'tablet' ? 1.86 / 1.36 : 16 / 10;
   const crop = viewport.width / viewport.height / glass;
   const x = crop > 1 ? .5 + (cursor.x - .5) * crop : cursor.x;
   const y = crop < 1 ? cursor.y / crop : cursor.y;
   if (x < 0 || x > 1 || y < 0 || y > 1) throw new Error('Capture cursor is outside the visible device screen. Adjust its position or viewport.');
-  return { at: Math.max(0, click - .45), x, y, scale: 1.85, hold: Math.min(.55, duration * .065) };
+  if (cursor.to && device === 'window') {
+    const at = duration * .09;
+    return { at, x, y, scale: 1.55, hold: Math.max(0, duration - at - 2.1) };
+  }
+  return { at: Math.max(0, click - .75), x, y, scale: 1.85, hold: Math.min(.55, duration * .065) };
 }
 

@@ -126,26 +126,28 @@ async function prepareDocument(page, tick) {
   } finally { clearTimeout(timer); }
 }
 
-export async function withSitePage(browser, url, viewport, mobile, visit, init) {
+export async function freezeClock(page) {
+  try {
+    const today = new Date().setHours(12, 0, 0, 0);
+    await page.clock.install({ time: today });
+    await page.clock.pauseAt(today + 1000);
+    return ms => page.clock.runFor(ms);
+  } catch {
+    await page.clock.resume().catch(() => { });
+    console.error('  Timer clock unavailable. Using sampled CSS and animation frames.');
+    return ms => new Promise(done => setTimeout(done, ms));
+  }
+}
+
+export async function withSitePage(browser, url, viewport, mobile, visit, init, density = mobile ? 2 : 1.5) {
   const ctx = await browser.newContext({
     viewport, isMobile: mobile, hasTouch: mobile,
-    deviceScaleFactor: mobile ? 2 : 1.5, serviceWorkers: 'block', acceptDownloads: false, bypassCSP: true
+    deviceScaleFactor: density, serviceWorkers: 'block', acceptDownloads: false, bypassCSP: true
   });
   try {
     await ctx.addInitScript(guardActions);
     const page = await ctx.newPage();
-    let tick = ms => page.clock.runFor(ms);
-    try {
-      // Freeze the empty tab before any site code runs. Pausing after hydration
-      // would fast-forward outstanding timers and could open a different hero.
-      const today = new Date().setHours(12, 0, 0, 0);
-      await page.clock.install({ time: today });
-      await page.clock.pauseAt(today + 1000);
-    } catch {
-      await page.clock.resume().catch(() => { });
-      console.error('  Timer clock unavailable. Using sampled CSS and animation frames.');
-      tick = ms => new Promise(done => setTimeout(done, ms));
-    }
+    const tick = await freezeClock(page);
     if (init) await page.addInitScript(init);
     await openDocument(page, url);
     await prepareDocument(page, tick);

@@ -10,6 +10,7 @@ export interface Backdrop {
   light: boolean;
   /** Strength of the floor's reflection of the devices: a glossy studio floor. */
   gloss: number;
+  glow?: string;
 }
 
 export const BACKDROPS: Backdrop[] = [
@@ -22,10 +23,17 @@ export const BACKDROPS: Backdrop[] = [
   { id: 'sage', name: 'Sage', color: '#8fa287', light: true, gloss: 0 },
   { id: 'cobalt', name: 'Cobalt', color: '#2f498e', light: false, gloss: 0.10 },
   { id: 'red', name: 'Red', color: '#b3332b', light: false, gloss: 0.14 },
+  { id: 'iris', name: 'Iris', color: '#9caae5', light: true, gloss: 0, glow: '#eee2ff' },
+  { id: 'peach', name: 'Peach', color: '#e8a797', light: true, gloss: 0, glow: '#fff0d7' },
+  { id: 'mist', name: 'Mist', color: '#a9b8c0', light: true, gloss: 0, glow: '#f4f6f6' },
   { id: 'transparent', name: 'Transparent', color: null, light: false, gloss: 0 },
 ];
 
 export const DEFAULT_BACKDROP = 'graphite';
+
+export function backdropSwatch({ color, glow }: Backdrop) {
+  return glow ? `radial-gradient(ellipse at 32% 12%, ${glow}, ${color})` : color;
+}
 
 /** Any colour as a backdrop: `#rrggbb`. */
 export const isCustomColor = (id: string) => /^#[0-9a-f]{6}$/i.test(id);

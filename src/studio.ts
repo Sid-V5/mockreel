@@ -13,7 +13,7 @@
  */
 import { REPO_URL } from './config';
 import { focusTuple, normalizeFocus } from '../cli/focus.mjs';
-import { BACKDROPS, getBackdrop, isCustomColor } from './engine/backdrops';
+import { BACKDROPS, backdropSwatch, getBackdrop, isCustomColor } from './engine/backdrops';
 import { FINISH_LIST, type DeviceKind, type Finish } from './engine/devices';
 import { canExportInBrowser, exportPng, exportReel, exportVideo, musicFormatProblem, reelDip, supportsVideo, type ExportOptions, type ReelTransition } from './engine/exporter';
 import { ImageSource, type ScreenSource } from './engine/media';
@@ -59,6 +59,7 @@ const DEVICES: { id: DeviceKind; name: string }[] = [
   { id: 'phone', name: 'Phone' },
   { id: 'tablet', name: 'Tablet' },
   { id: 'browser', name: 'Browser' },
+  { id: 'window', name: 'Window' },
 ];
 const DEFAULTS: State = { ...DEFAULT_CONFIG, aspect: '16:9', res: 1080, fps: 60, blur: true };
 /** Sub-frames per exported frame with blur on, and for a saved still (smoother bokeh). */
@@ -90,6 +91,7 @@ const ICON = {
   phone: `<svg viewBox="0 0 20 20" ${STROKE} aria-hidden="true"><rect x="6" y="2.5" width="8" height="15" rx="2"/><path d="M9 4.75h2"/></svg>`,
   tablet: `<svg viewBox="0 0 20 20" ${STROKE} aria-hidden="true"><rect x="3.75" y="3" width="12.5" height="14" rx="1.75"/></svg>`,
   browser: `<svg viewBox="0 0 20 20" ${STROKE} aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="1.5"/><path d="M2.5 7.25h15"/></svg>`,
+  window: `<svg viewBox="0 0 20 20" ${STROKE} aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="M6 7.5h.01m2.5 0h.01m2.5 0h.01"/></svg>`,
   play: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.75 3.1v9.8a.75.75 0 0 0 1.14.64l7.9-4.9a.75.75 0 0 0 0-1.28l-7.9-4.9a.75.75 0 0 0-1.14.64Z"/></svg>',
   pause: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.75" y="3" width="3" height="10" rx=".75"/><rect x="9.25" y="3" width="3" height="10" rx=".75"/></svg>',
   still: `<svg viewBox="0 0 16 16" ${STROKE} aria-hidden="true"><path d="M2.25 5.5V4A1.75 1.75 0 0 1 4 2.25h1.5m5 0H12A1.75 1.75 0 0 1 13.75 4v1.5m0 5V12A1.75 1.75 0 0 1 12 13.75h-1.5m-5 0H4A1.75 1.75 0 0 1 2.25 12v-1.5"/><circle cx="8" cy="8" r="2"/></svg>`,
@@ -149,6 +151,7 @@ const sceneSettings = (s: StageConfig): SceneSettings => ({
   title: s.title,
   subtitle: s.subtitle,
   url: s.url,
+  windowBar: s.windowBar,
   duration: s.duration,
   focus: s.focus,
 });
@@ -224,6 +227,7 @@ function readHash(q: URLSearchParams, report: (message: string) => void): Partia
   if (sub !== null) s.subtitle = sub.slice(0, 120);
   const url = q.get('url');
   if (url !== null) s.url = url.slice(0, 60);
+  if (q.get('window-bar') === '1') s.windowBar = true;
   const len = Number(q.get('len'));
   if (len >= MIN_LEN && len <= MAX_LEN) s.duration = Math.round(len * 2) / 2;
   const focus = q.getAll('focus');
@@ -259,6 +263,7 @@ function sceneParams(scene: Scene) {
   if (s.title) q.set('title', s.title);
   if (s.subtitle) q.set('sub', s.subtitle);
   if (s.url !== DEFAULTS.url) q.set('url', s.url);
+  if (s.windowBar) q.set('window-bar', '1');
   if (s.duration !== getPreset(s.preset).duration) q.set('len', String(s.duration));
   for (const z of s.focus) q.append('focus', [z.at, z.x, z.y, z.scale, z.hold].join(','));
   return q;
@@ -618,7 +623,7 @@ function template() {
     <section class="group" aria-labelledby="g-bg">
       <h2 id="g-bg">Backdrop <span class="value" data-ref="bgName"></span></h2>
       <div class="swatches" role="radiogroup" aria-label="Backdrop" data-ref="bg">
-        ${BACKDROPS.map((b) => radio(b.id, '', `class="swatch paper${b.color ? '' : ' clear'}" aria-label="${b.name}" data-tip="${b.name}"${b.color ? ` style="background:${b.color}"` : ''}`)).join('')}
+        ${BACKDROPS.map((b) => radio(b.id, '', `class="swatch paper${b.color ? '' : ' clear'}" aria-label="${b.name}" data-tip="${b.name}"${b.color ? ` style="background:${backdropSwatch(b)}"` : ''}`)).join('')}
         ${radio(CUSTOM_START, '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 4.5v7M4.5 8h7"/></svg>', 'class="swatch paper custom" aria-label="Custom color" data-tip="Custom color" data-ref="customBg"')}
         <input type="color" class="color-input" data-ref="bgColor" value="${CUSTOM_START}" tabindex="-1" aria-hidden="true">
       </div>
@@ -634,6 +639,7 @@ function template() {
       </div>
       <p class="hint" data-ref="layoutHint"></p>
       <div class="field spaced" data-ref="urlField"><label for="f-url">Address bar</label><input class="input" id="f-url" data-ref="url" type="text" inputmode="url" maxlength="60" placeholder="yourapp.com" autocomplete="off" spellcheck="false"></div>
+      <div data-ref="windowField" hidden><label class="check spaced"><input type="checkbox" data-ref="windowBar"><span>Window title bar</span></label></div>
     </section>
     <section class="group" aria-labelledby="g-format">
       <h2 id="g-format">Format</h2>
@@ -743,6 +749,8 @@ function refs(root: HTMLElement) {
     subtitle: get<HTMLInputElement>('subtitle'),
     url: get<HTMLInputElement>('url'),
     urlField: get('urlField'),
+    windowField: get('windowField'),
+    windowBar: get<HTMLInputElement>('windowBar'),
     aspect: get('aspect'),
     res: get<HTMLSelectElement>('res'),
     fps: get<HTMLSelectElement>('fps'),
@@ -1147,6 +1155,8 @@ export async function mountStudio(root: HTMLElement) {
     $.lenValue.textContent = state.duration === scene.settings.duration ? fmtSeconds(state.duration)
       : `${fmtSeconds(scene.settings.duration)} → ${fmtSceneLength(state.duration)}`;
     $.urlField.hidden = state.device !== 'browser';
+    $.windowField.hidden = state.device !== 'window';
+    $.windowBar.checked = state.windowBar;
     shownFrame = -1;
     outgoingPaper = backdrop.color;
     incomingPaper = active > 0 && outgoingPaper !== null ? getBackdrop(scenes[active - 1].settings.background).color : null;
@@ -1193,7 +1203,7 @@ export async function mountStudio(root: HTMLElement) {
       if (changed('zoom') || changed('layout')) scenes.forEach(queueSceneThumb);
     }
     if (placingAt !== null) setPlacement(null);
-    if (changed('device') || changed('finish') || changed('background') || changed('zoom') || (changed('url') && state.device === 'browser')) {
+    if (changed('device') || changed('finish') || changed('background') || changed('zoom') || changed('windowBar') || (changed('url') && state.device === 'browser')) {
       scheduleThumbs();
     }
     if (changed('aspect') || changed('res') || changed('fps') || changed('background')) void checkFormat();
@@ -1920,8 +1930,9 @@ export async function mountStudio(root: HTMLElement) {
   onRadio($.shots, pickShot);
   onRadio($.device, (v) => {
     const device = v as DeviceKind;
-    if (scenes.length > 1 || aspectTouched || aspectFor(device) === state.aspect) return update({ device });
-    update({ device, aspect: aspectFor(device) });
+    const preset = device === 'window' && state.preset === 'keynote' ? 'glide' : state.preset;
+    if (scenes.length > 1 || aspectTouched || aspectFor(device) === state.aspect) return update({ device, preset });
+    update({ device, preset, aspect: aspectFor(device) });
     toast(`Switched to ${state.aspect} for the ${device}. Pick another aspect ratio under Format to keep it.`);
   });
   onRadio($.finish, (v) => update({ finish: v as Finish }));
@@ -1947,6 +1958,7 @@ export async function mountStudio(root: HTMLElement) {
   $.res.addEventListener('change', () => update({ res: Number($.res.value) as Res }));
   $.fps.addEventListener('change', () => update({ fps: Number($.fps.value) as Rate }));
   $.blur.addEventListener('change', () => update({ blur: $.blur.checked }));
+  $.windowBar.addEventListener('change', () => update({ windowBar: $.windowBar.checked }));
   $.len.addEventListener('input', () => {
     scene.lengthTouched = true;
     update({ duration: Number($.len.value) });

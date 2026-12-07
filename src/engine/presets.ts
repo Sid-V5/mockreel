@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Device, DeviceKind } from './devices';
-import { deg, drift, easeInOutCubic, easeInOutSine, easeOutCubic, easeOutExpo, float, glide, lerp, range, smoother } from './motion';
+import { damped, deg, drift, easeInOutSine, easeOutCubic, float, glide, lerp, range, smoother } from './motion';
 
 export interface Shot {
   t: number; // seconds
@@ -68,7 +68,12 @@ function lift(d: Device) {
 }
 
 /** A barely-there handheld sway, in degrees. Applied after the camera is aimed. */
+function settleEdges(s: Shot) {
+  return smoother(range(Math.min(s.t, s.duration - s.t), 0, .65));
+}
+
 function handheld(s: Shot, amount: number) {
+  amount *= settleEdges(s);
   s.camera.rotateY(deg(drift(s.t * 0.8, 1) * amount));
   s.camera.rotateX(deg(drift(s.t * 0.8, 2) * amount * 0.6));
 }
@@ -101,7 +106,7 @@ export const PRESETS: Preset[] = [
       } else {
         // Slates turn in from edge-on, the screen dark until it faces the camera.
         d.position.y = lift(d);
-        const turn = easeOutExpo(range(s.t, 0.2, 2.6));
+        const turn = damped(range(s.t, 0.2, 2.6));
         d.rotation.y = lerp(deg(-82), deg(-10), turn);
         d.rotation.x = lerp(deg(8), deg(-4), turn);
         d.setPower(powerOn(s.t, 0.20));
@@ -120,7 +125,7 @@ export const PRESETS: Preset[] = [
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.015, 0.8));
+      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.015, 0.8) * settleEdges(s));
       d.rotation.y = lerp(deg(-34), deg(-14), glide(range(s.t, 0, 5), 0.2));
       if (d.kind !== 'laptop') d.rotation.x = deg(-6);
       // The screen glows in the dark first; the studio fades up around it.
@@ -142,7 +147,7 @@ export const PRESETS: Preset[] = [
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.02, 0.9));
+      d.position.y = lift(d) + (d.kind === 'laptop' ? 0 : float(s.t, 0.02, 0.9) * settleEdges(s));
       d.rotation.y = deg(-22);
       if (d.kind !== 'laptop') d.rotation.x = deg(-8);
       // Constant-feeling arc: sine in and out over the whole clip.
@@ -208,7 +213,7 @@ export const PRESETS: Preset[] = [
       if (d.kind === 'laptop') d.setOpen(100);
       d.updateMatrixWorld(true);
       const scr = d.screenFrame();
-      const k = easeInOutCubic(range(s.t, 0.6, s.duration - 0.2));
+      const k = smoother(range(s.t, s.duration * .12, s.duration * .96));
       // Start wide on the device, end square-on to the screen.
       _target.copy(focus(d)).lerp(scr.centre, k);
       // Overfill slightly so no bezel peeks in on the final frame.
@@ -234,13 +239,51 @@ export const PRESETS: Preset[] = [
       const d = s.devices[0];
       reset(d);
       // Laptops float too, so the tilt never clips the paper.
-      d.position.y = (d.kind === 'laptop' ? 0.55 : lift(d) + (d.kind === 'browser' ? 0.06 : 0)) + float(s.t, 0.045, 0.9);
-      const settle = easeOutExpo(range(s.t, 0, 2.4));
-      d.rotation.set(deg(lerp(-34, -18, settle)), deg(lerp(38, 22, settle)) + float(s.t, deg(1.5), 0.6), deg(lerp(8, 3, settle)));
+      const edges = settleEdges(s);
+      d.position.y = (d.kind === 'laptop' ? 0.55 : lift(d) + (d.kind === 'browser' ? 0.06 : 0)) + float(s.t, 0.045, 0.9) * edges;
+      const settle = damped(range(s.t, 0, 2.4));
+      d.rotation.set(deg(lerp(-34, -18, settle)), deg(lerp(38, 22, settle)) + float(s.t, deg(1.5), 0.6) * edges, deg(lerp(8, 3, settle)));
       if (d.kind === 'laptop') d.rotation.x = deg(lerp(-10, 0, settle));
       const k = easeInOutSine(s.p);
       s.orbit(focus(d), lerp(5, -5, k), lerp(14, 8, k), s.fit(d) * lerp(1.18, 1.0, k));
       handheld(s, 0.1);
+    },
+  },
+  {
+    id: 'glide', name: 'Glide', blurb: 'Settles into a flat window with a slow drift.', duration: 6, still: .58,
+    cast: (main) => [main],
+    apply(s) {
+      const device = s.devices[0];
+      reset(device);
+      device.position.y = lift(device);
+      const entry = damped(range(s.p, 0, .72));
+      device.rotation.set(deg(lerp(-6, 0, entry)), deg(lerp(13, 0, entry)), deg(lerp(-3.5, 0, entry)));
+      s.orbit(focus(device), lerp(-3, 1.2, smoother(s.p)), 0, s.fit(device) * lerp(1.1, 1, entry));
+      s.aperture = .3;
+    },
+  },
+  {
+    id: 'tilt', name: 'Tilt', blurb: 'A calm three-dimensional angle eases toward the front.', duration: 6, still: .32,
+    cast: (main) => [main],
+    apply(s) {
+      const device = s.devices[0];
+      reset(device);
+      device.position.y = lift(device);
+      const turn = smoother(s.p);
+      device.rotation.set(deg(lerp(-10, -1, turn)), deg(lerp(-21, -2, turn)), deg(lerp(4, 0, turn)));
+      s.orbit(focus(device), lerp(3, 0, turn), lerp(3, 0, turn), s.fit(device) * lerp(1.05, 1, turn));
+      s.aperture = .45;
+    },
+  },
+  {
+    id: 'focus', name: 'Focus', blurb: 'A nearly flat view that leaves room for cursor-led close-ups.', duration: 6, still: .5,
+    cast: (main) => [main],
+    apply(s) {
+      const device = s.devices[0];
+      reset(device);
+      device.position.y = lift(device);
+      s.orbit(focus(device), lerp(-1.2, 1.2, smoother(s.p)), .8, s.fit(device));
+      s.aperture = .22;
     },
   },
   {

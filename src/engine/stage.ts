@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { normalizeFocus, type FocusZoom } from '../../cli/focus.mjs';
+import { sampleCursor, type SiteCursor } from '../../cli/site-motion.mjs';
 import { FocusMove, focusTrack } from './focus';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
-import { Device, GLINT, makeDevice, type DeviceKind, type Finish } from './devices';
-import { DemoSource, type ScreenSource } from './media';
-import { easeOutCubic, easeOutQuint, range, smoother } from './motion';
+import { CURSOR_STYLE, CURSOR_UV, Device, GLINT, makeDevice, prepareCursor, type DeviceKind, type Finish } from './devices';
+import { DemoSource, FramesSource, type ScreenSource } from './media';
+import { clamp, easeOutCubic, easeOutQuint, range, smoother } from './motion';
 import { getPreset, type Shot } from './presets';
 import { StudioSet } from './studio-set';
 
@@ -23,6 +24,8 @@ export interface StageConfig {
   title: string;
   subtitle: string;
   url: string;
+  windowBar: boolean;
+  siteCursor?: SiteCursor | null;
   duration: number;
   layout: TitleLayout;
   /** Camera framing: above 1 moves in, below 1 pulls back. */
@@ -38,6 +41,7 @@ export const DEFAULT_CONFIG: StageConfig = {
   title: '',
   subtitle: '',
   url: 'yourapp.com',
+  windowBar: false,
   duration: 6,
   layout: 'auto',
   zoom: 1,
@@ -286,6 +290,8 @@ export class Stage {
   private cfg: StageConfig = { ...DEFAULT_CONFIG };
   private castKey = '';
   private paperKey = '';
+  private cursorPoint = { x: 0, y: 0, age: 0, alpha: 0 };
+  private gradient: THREE.CanvasTexture | null = null;
   private overlayDirty = true;
   private paintedTime = -1;
   private overlayOpacity = 1;
@@ -376,8 +382,8 @@ export class Stage {
         const v = THREE.MathUtils.degToRad(cam.fov / 2);
         const h = Math.atan(Math.tan(v) * stage.fitAspect);
         // Spheres for groups; per-axis extents (+ breathing room) for single devices.
-        const hx = typeof target === 'number' ? target : target.half[0] * 1.3;
-        const hy = typeof target === 'number' ? target : target.half[1] * 1.45;
+        const hx = typeof target === 'number' ? target : target.half[0] * (target.kind === 'window' ? 1.25 : 1.3);
+        const hy = typeof target === 'number' ? target : target.half[1] * (target.kind === 'window' ? 1.10 : 1.45);
         return Math.max(hy / Math.tan(v), hx / Math.tan(h)) / stage.cfg.zoom;
       },
       orbit(target, az, el, dist) {
@@ -432,9 +438,10 @@ export class Stage {
       this.track = focusTrack(cfg.focus);
     }
     this.cfg = cfg;
+    if (cfg.siteCursor) prepareCursor();
     this.preset = getPreset(this.cfg.preset);
     const kinds = this.preset.cast(this.cfg.device);
-    const key = [kinds.join('+'), this.cfg.finish, this.cfg.url].join('|');
+    const key = [kinds.join('+'), this.cfg.finish, this.cfg.url, this.cfg.windowBar].join('|');
     if (key !== this.castKey) {
       this.castKey = key;
       for (const d of this.devices) this.scene.remove(d);
@@ -445,18 +452,33 @@ export class Stage {
         this.scene.add(d);
       }
     }
-    if (this.cfg.background !== this.paperKey) {
-      this.paperKey = this.cfg.background;
-      const b = getBackdrop(this.cfg.background);
-      this.set.setPaper(b.color, b.gloss);
-      if (b.color) {
-        this.bgColor.set(b.color).multiplyScalar(0.3);
-        this.scene.background = this.bgColor;
-      } else {
-        this.scene.background = null;
-      }
-    }
+    const floating = kinds.length === 1 && kinds[0] === 'window';
+    const paperKey = `${cfg.background}|${floating}`;
+    if (paperKey !== this.paperKey) this.setBackdrop(paperKey, floating);
     this.overlayDirty = this.textDirty = true;
+  }
+
+  private setBackdrop(key: string, floating: boolean) {
+    this.paperKey = key;
+    const { color, glow, gloss } = getBackdrop(this.cfg.background);
+    this.set.setPaper(floating || glow ? null : color, gloss);
+    this.set.grounded = !floating && !glow;
+    this.gradient?.dispose();
+    this.gradient = null;
+    this.scene.background = color ? this.bgColor.set(color).multiplyScalar(floating ? 1 : .3) : null;
+    if (!color || !glow) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 512;
+    const ink = canvas.getContext('2d')!;
+    const wash = ink.createRadialGradient(160, 60, 0, 195, 130, 464);
+    wash.addColorStop(0, glow);
+    wash.addColorStop(.48, glow);
+    wash.addColorStop(1, color);
+    ink.fillStyle = wash;
+    ink.fillRect(0, 0, 512, 512);
+    this.gradient = new THREE.CanvasTexture(canvas);
+    this.gradient.colorSpace = THREE.SRGBColorSpace;
+    this.scene.background = this.gradient;
   }
 
   setSource(src: ScreenSource | null, release?: (source: ScreenSource) => void) {
@@ -482,14 +504,14 @@ export class Stage {
   }
 
   private deviceFor(kind: DeviceKind, finish = this.cfg.finish, url = this.cfg.url): Device {
-    const key = `${kind}|${finish}|${kind === 'browser' ? url : ''}`;
+    const key = `${kind}|${finish}|${kind === 'browser' ? url : kind === 'window' ? this.cfg.windowBar : ''}`;
     let d = this.built.get(key);
     if (d) {
       this.built.delete(key);
     } else {
       // Materials pick up the environment at construction; each Stage owns its own GL context.
       Device.env = this.set.environment;
-      d = makeDevice(kind, finish, url);
+      d = makeDevice(kind, finish, url, this.cfg.windowBar);
       this.assignMedia(d);
     }
     this.built.set(key, d);
@@ -567,8 +589,9 @@ export class Stage {
     s.glint = -1;
     s.aperture = 1;
     this.preset.apply(s);
+    const follow = this.poseCursor(t);
     const weight = this.track.length && this.focusMove.sample(this.track, t);
-    const push = weight && this.focusMove.apply(s, weight);
+    const push = weight && this.focusMove.apply(s, weight, follow);
     this.renderer.toneMappingExposure = s.exposure;
     GLINT.value = s.glint > 0 && s.glint < 1 ? -0.3 + s.glint * 1.6 : -9;
     // The studio lights drift a little through every shot, so reflections slide along the metal.
@@ -584,6 +607,22 @@ export class Stage {
       d.refreshScreen();
     }
     return smoother(range(close, 0, 0.35));
+  }
+
+  private poseCursor(t: number) {
+    const cursor = this.cfg.siteCursor;
+    CURSOR_STYLE.value.y = 0;
+    if (!cursor) return;
+    const point = sampleCursor(cursor, t, this.cfg.duration, cursor.click, this.cursorPoint);
+    const press = Math.sin(Math.PI * range(point.age, 0, .22));
+    CURSOR_UV.value.set(point.x, point.y, cursor.width, cursor.height);
+    CURSOR_STYLE.value.set(1 - .13 * press * press, point.alpha, point.age / .36);
+    if (cursor.to && this.cfg.device === 'window') {
+      sampleCursor(cursor, t - .07, this.cfg.duration, cursor.click, point);
+      point.x = clamp(point.x, .27, .73);
+      point.y = clamp(point.y, .25, .75);
+      return point;
+    }
   }
 
   /** Fit the actual silhouette in the title's remaining rectangle, in normalized screen coordinates. */
@@ -685,10 +724,14 @@ export class Stage {
   }
 
   /** Render the finished frame at t with `samples` sub-frames averaged. */
-  private drawCinematic(t: number, samples: number) {
+  private async drawCinematic(t: number, samples: number, slowFrames?: FramesSource) {
     const acc = this.accumulator();
     acc.count = 0;
     for (let i = 0; i < samples; i++) {
+      if (slowFrames) {
+        const offset = lensSample(i, _lens)[0] * (.5 / this.shutterFps);
+        await slowFrames.seek(t + offset, true);
+      }
       this.drawSample(t, i);
       acc.push(this.renderer);
     }
@@ -729,9 +772,10 @@ export class Stage {
 
   /** Exact path for export: waits until the media shows precisely time t. */
   async renderExact(t: number, samples = this.samples) {
-    await this.source.seek(t);
+    const slowFrames = samples > 1 && this.source instanceof FramesSource && this.source.fps < this.shutterFps ? this.source : undefined;
+    if (!slowFrames) await this.source.seek(t);
     if (this.usesMobileDemo()) this.mobileDemo!.seek(t);
-    if (samples > 1) this.drawCinematic(t, samples);
+    if (samples > 1) await this.drawCinematic(t, samples, slowFrames);
     else this.draw(t);
   }
 
@@ -922,6 +966,7 @@ export class Stage {
     this.demo.dispose();
     this.mobileDemo?.dispose();
     this.set.dispose();
+    this.gradient?.dispose();
     this.acc?.dispose();
     this.renderer.dispose();
   }

@@ -329,6 +329,7 @@ function paperMaterial() {
 export class StudioSet {
   readonly sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   readonly shadows: ContactShadows;
+  grounded = true;
   readonly environment: THREE.Texture;
   private floor: Reflector | null = null;
   private fill = new THREE.DirectionalLight('#eaf0ff');
@@ -437,7 +438,8 @@ export class StudioSet {
   }
 
   update(renderer: THREE.WebGLRenderer, devices: readonly Device[]) {
-    this.shadows.update(renderer, devices);
+    this.shadows.group.visible = this.grounded;
+    if (this.grounded) this.shadows.update(renderer, devices);
   }
 
   dispose() {

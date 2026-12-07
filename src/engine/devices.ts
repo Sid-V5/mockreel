@@ -6,7 +6,7 @@ import { screenTexture, type ScreenSource } from './media';
 // All devices are procedural — no third-party models, no trademarks, MIT all
 // the way down. Units are roughly decimetres (a laptop is 3 units wide).
 
-export type DeviceKind = 'laptop' | 'phone' | 'tablet' | 'browser';
+export type DeviceKind = 'laptop' | 'phone' | 'tablet' | 'browser' | 'window';
 export type Finish = 'silver' | 'graphite' | 'midnight' | 'sand';
 
 // Metal albedos (sRGB). Real aluminium is bright and slightly cool; the darker
@@ -24,26 +24,27 @@ export const FINISH_LIST = (Object.keys(FINISHES) as Finish[]).map((id) => ({
   color: FINISHES[id].body,
 }));
 
-export function roundedRectShape(w: number, h: number, r: number) {
+export function roundedRectShape(w: number, h: number, r: number, top = r) {
   const s = new THREE.Shape();
   const x = -w / 2;
   const y = -h / 2;
   r = Math.min(r, w / 2, h / 2);
+  top = Math.min(top, w / 2, h / 2);
   s.moveTo(x + r, y);
   s.lineTo(x + w - r, y);
   s.quadraticCurveTo(x + w, y, x + w, y + r);
-  s.lineTo(x + w, y + h - r);
-  s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  s.lineTo(x + r, y + h);
-  s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x + w, y + h - top);
+  s.quadraticCurveTo(x + w, y + h, x + w - top, y + h);
+  s.lineTo(x + top, y + h);
+  s.quadraticCurveTo(x, y + h, x, y + h - top);
   s.lineTo(x, y + r);
   s.quadraticCurveTo(x, y, x + r, y);
   return s;
 }
 
 /** Flat rounded-rect with 0..1 UVs across its bounds (ShapeGeometry UVs are in shape space). */
-export function roundedPlane(w: number, h: number, r: number, segments = 10) {
-  const g = new THREE.ShapeGeometry(roundedRectShape(w, h, r), segments);
+export function roundedPlane(w: number, h: number, r: number, segments = 10, top = r) {
+  const g = new THREE.ShapeGeometry(roundedRectShape(w, h, r, top), segments);
   const pos = g.attributes.position;
   const uv = g.attributes.uv;
   for (let i = 0; i < pos.count; i++) {
@@ -105,6 +106,30 @@ function glassBlack() {
  * frame; anything outside that range is off.
  */
 export const GLINT = { value: -9 };
+export const CURSOR_UV = { value: new THREE.Vector4() };
+export const CURSOR_STYLE = { value: new THREE.Vector3(1, 0, -1) };
+const cursorMap = { value: null as THREE.CanvasTexture | null };
+
+export function prepareCursor() {
+  if (cursorMap.value) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = 48;
+  canvas.height = 60;
+  const ctx = canvas.getContext('2d')!;
+  ctx.scale(2, 2);
+  const arrow = new Path2D('M3 3L20 17.5L12.5 18L16 25.5L12.2 27.2L8.5 19L3 24Z');
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 1.7;
+  ctx.strokeStyle = '#fff';
+  ctx.fillStyle = '#202126';
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+  ctx.shadowColor = '#0009';
+  ctx.stroke(arrow);
+  ctx.shadowColor = 'transparent';
+  ctx.fill(arrow);
+  cursorMap.value = new THREE.CanvasTexture(canvas);
+}
 
 function screenMaterial() {
   // Unlit content (true colours, no light glare) plus a faint additive
@@ -116,13 +141,17 @@ function screenMaterial() {
   m.onBeforeCompile = (shader, renderer) => {
     decode(shader, renderer);
     shader.uniforms.glint = GLINT;
+    shader.uniforms.cursorUv = CURSOR_UV;
+    shader.uniforms.cursorStyle = CURSOR_STYLE;
+    shader.uniforms.cursorMap = cursorMap;
     shader.vertexShader = `varying vec3 vGlassRay; varying float vGrazing;\n${shader.vertexShader}`
       .replace('#include <project_vertex>', `#include <project_vertex>
         vec3 incident = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition);
         vec3 face = normalize(modelMatrix[2].xyz);
         vGlassRay = reflect(incident, face);
         vGrazing = 1.0 - clamp(dot(-incident, face), 0.0, 1.0);`);
-    shader.fragmentShader = `uniform float glint; varying vec3 vGlassRay; varying float vGrazing;\n${shader.fragmentShader}`
+    shader.fragmentShader = `uniform float glint; uniform vec4 cursorUv; uniform vec3 cursorStyle;
+      uniform sampler2D cursorMap; varying vec3 vGlassRay; varying float vGrazing;\n${shader.fragmentShader}`
       .replace('#include <envmap_fragment>', `
         // Use the same filtered softboxes as the aluminium, with a dielectric grazing response.
         #ifdef ENVMAP_TYPE_PMREM
@@ -134,6 +163,21 @@ function screenMaterial() {
             light += 0.012 * (1.0 - smoothstep(0.0, 0.10, abs(along - glint)));
           #endif
           outgoingLight = mix(outgoingLight, vec3(1.0), light);
+        #endif
+        #ifdef USE_MAP
+          if (cursorStyle.y > 0.0) {
+            vec2 px = (vec2(vMapUv.x, 1.0 - vMapUv.y) - cursorUv.xy) * cursorUv.zw;
+            if (cursorStyle.z >= 0.0 && cursorStyle.z < 1.0) {
+              float radius = mix(4.0, 20.0, cursorStyle.z);
+              float halo = 1.0 - smoothstep(0.45, 1.55, abs(length(px) - radius));
+              outgoingLight = mix(outgoingLight, vec3(0.95), halo * 0.48 * (1.0 - cursorStyle.z));
+            }
+            vec2 sprite = (px / cursorStyle.x + 3.0) / vec2(24.0, 30.0);
+            if (all(greaterThanEqual(sprite, vec2(0.0))) && all(lessThan(sprite, vec2(1.0)))) {
+              vec4 ink = sRGBTransferEOTF(texture2D(cursorMap, vec2(sprite.x, 1.0 - sprite.y)));
+              outgoingLight = mix(outgoingLight, ink.rgb, ink.a * cursorStyle.y);
+            }
+          }
         #endif`);
   };
   m.customProgramCacheKey = () => 'mockreel-screen';
@@ -590,7 +634,83 @@ export class BrowserWindow extends Device {
   }
 }
 
-export function makeDevice(kind: DeviceKind, finish: Finish, url?: string): Device {
+class FloatingWindow extends Device {
+  readonly kind = 'window';
+  screenAspect = 1.6;
+  readonly half: [number, number] = [1.6, 1];
+  get size() { return Math.hypot(this.half[0], this.half[1]); }
+  private edge: THREE.Mesh;
+  private backing: THREE.Mesh;
+  private dots: THREE.Mesh[] = [];
+  private shade: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+
+  constructor(finish: Finish, private titleBar: boolean) {
+    super();
+    const dark = finish === 'graphite' || finish === 'midnight';
+    this.edge = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: dark ? '#626879' : '#c1c3d0', toneMapped: false }));
+    this.backing = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: dark ? '#242733' : '#f3f3f7', toneMapped: false }));
+    this.screen = new THREE.Mesh(new THREE.BufferGeometry(), screenMaterial());
+    if (titleBar) {
+      for (const [index, color] of ['#ff5f57', '#febc2e', '#28c840'].entries()) {
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(.017, 20), new THREE.MeshBasicMaterial({ color, toneMapped: false }));
+        dot.position.set(-1.51 + index * .055, 0, .011);
+        this.dots.push(dot);
+      }
+    }
+    this.shade = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, toneMapped: false,
+      uniforms: { halfSize: { value: new THREE.Vector2() }, shadeSize: { value: new THREE.Vector2() } },
+      vertexShader: `uniform vec2 shadeSize;
+        varying vec2 point;
+        void main() { point = position.xy * shadeSize;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `uniform vec2 halfSize;
+        varying vec2 point;
+        float distanceToEdge(vec2 offset) {
+          vec2 q = abs(point + offset) - halfSize + 0.086;
+          return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.086;
+        }
+        void main() {
+          float contact = 1.0 - smoothstep(-0.03, 0.07, distanceToEdge(vec2(0.0, 0.022)));
+          float ambient = 1.0 - smoothstep(-0.18, 0.34, distanceToEdge(vec2(0.0, 0.12)));
+          gl_FragColor = vec4(0.008, 0.012, 0.033, contact * 0.24 + ambient * 0.23);
+          #include <colorspace_fragment>
+        }`,
+    }));
+    this.shade.position.z = -.033;
+    this.add(this.edge, this.backing, this.screen, this.shade, ...this.dots);
+    this.resize();
+  }
+
+  private resize() {
+    const width = 3.2, bar = this.titleBar ? .105 : 0, radius = .086;
+    const height = width / this.screenAspect;
+    const outerHeight = height + bar;
+    this.half[1] = outerHeight / 2;
+    this.framingParts.length = 0;
+    this.framePart(this, width, outerHeight, .025);
+    for (const mesh of [this.edge, this.backing, this.screen]) mesh.geometry.dispose();
+    this.edge.geometry = extruded(width, outerHeight, radius, .012, .003, false, 8, 1);
+    this.backing.geometry = roundedPlane(width - .008, outerHeight - .008, radius - .004);
+    this.backing.position.z = .0095;
+    this.screen.geometry = roundedPlane(width - .008, height - .008, radius - .004, 10, bar ? 0 : radius - .004);
+    this.screen.position.set(0, -bar / 2, .01);
+    for (const dot of this.dots) dot.position.y = height / 2;
+    this.shade.scale.set(width + .76, outerHeight + .96, 1);
+    this.shade.material.uniforms.shadeSize.value.set(this.shade.scale.x, this.shade.scale.y);
+    this.shade.material.uniforms.halfSize.value.set(...this.half);
+  }
+
+  override setMedia(src: ScreenSource) {
+    if (src.aspect !== this.screenAspect) {
+      this.screenAspect = src.aspect;
+      this.resize();
+    }
+    super.setMedia(src);
+  }
+}
+
+export function makeDevice(kind: DeviceKind, finish: Finish, url?: string, windowBar = false): Device {
   switch (kind) {
     case 'laptop':
       return new Laptop(finish);
@@ -600,5 +720,7 @@ export function makeDevice(kind: DeviceKind, finish: Finish, url?: string): Devi
       return new Tablet(finish);
     case 'browser':
       return new BrowserWindow(finish, url);
+    case 'window':
+      return new FloatingWindow(finish, windowBar);
   }
 }

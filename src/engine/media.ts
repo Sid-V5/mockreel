@@ -370,7 +370,7 @@ export class FramesSource implements ScreenSource {
   private constructor(
     private base: string,
     private count: number,
-    private fps: number,
+    readonly fps: number,
     private ext: string,
     first: ImageBitmap,
   ) {
@@ -397,8 +397,9 @@ export class FramesSource implements ScreenSource {
     if (!res.ok) throw new Error(`frame ${i} missing`);
     return createImageBitmap(await res.blob(), { imageOrientation: 'flipY' });
   }
-  async seek(t: number) {
-    const i = Math.min(this.count - 1, Math.floor(wrapTime(t, this.duration) * this.fps));
+  async seek(t: number, nearest = false) {
+    const frame = nearest ? Math.round(Math.max(0, t) * this.fps) : Math.floor(wrapTime(t, this.duration) * this.fps + 1e-7);
+    const i = Math.min(this.count - 1, frame);
     if (i === this.current) return;
     let bmp = this.cache.get(i);
     if (!bmp) {
