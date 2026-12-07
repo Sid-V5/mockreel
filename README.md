@@ -261,7 +261,7 @@ For Cursor, add this server to `.cursor/mcp.json`:
 | `reveal` | The screen glows in the dark, the studio lights come up as the camera rises, then a glint crosses the glass. | 6 s |
 | `hero` | A three-quarter arc around the device with a shallow focus, like a hand-held product shot. | 6 s |
 | `turntable` | One full turn on the spot, easing in and out. | 6 s |
-| `flip` | Winds up, flips around to face you, then settles while the camera pushes in. | 5 s |
+| `flip` | Turns from a rear three-quarter view to face you, then settles while the camera pushes in. | 5 s |
 | `dive` | Flies into the screen until it fills the frame, ready to cut to your footage. | 5 s |
 | `float` | A weightless tilt with a slow drift, made for landing pages. | 6 s |
 | `duo` | Your main device with a phone gliding in beside it, never touching it. | 6 s |

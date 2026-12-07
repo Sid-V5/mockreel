@@ -13,14 +13,14 @@ export interface Backdrop {
 }
 
 export const BACKDROPS: Backdrop[] = [
-  { id: 'graphite', name: 'Graphite', color: '#333334', light: false, gloss: 0.22 },
-  { id: 'black', name: 'Black', color: '#121212', light: false, gloss: 0.3 },
+  { id: 'graphite', name: 'Graphite', color: '#252b37', light: false, gloss: 0.12 },
+  { id: 'black', name: 'Black', color: '#16171a', light: false, gloss: 0.16 },
   { id: 'white', name: 'White', color: '#ececea', light: true, gloss: 0 },
   { id: 'fog', name: 'Fog', color: '#b8bcc0', light: true, gloss: 0 },
-  { id: 'sand', name: 'Sand', color: '#cbbda5', light: true, gloss: 0 },
+  { id: 'sand', name: 'Sand', color: '#d1c3ad', light: true, gloss: 0 },
   { id: 'butter', name: 'Butter', color: '#e8c55a', light: true, gloss: 0 },
   { id: 'sage', name: 'Sage', color: '#8fa287', light: true, gloss: 0 },
-  { id: 'cobalt', name: 'Cobalt', color: '#2d4ea6', light: false, gloss: 0.16 },
+  { id: 'cobalt', name: 'Cobalt', color: '#2f498e', light: false, gloss: 0.10 },
   { id: 'red', name: 'Red', color: '#b3332b', light: false, gloss: 0.14 },
   { id: 'transparent', name: 'Transparent', color: null, light: false, gloss: 0 },
 ];

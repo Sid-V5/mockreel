@@ -5,7 +5,7 @@ import { FocusMove, focusTrack } from './focus';
 import { DEFAULT_BACKDROP, getBackdrop } from './backdrops';
 import { Device, GLINT, makeDevice, type DeviceKind, type Finish } from './devices';
 import { DemoSource, type ScreenSource } from './media';
-import { easeOutCubic, easeOutQuint, range } from './motion';
+import { easeOutCubic, easeOutQuint, range, smoother } from './motion';
 import { getPreset, type Shot } from './presets';
 import { StudioSet } from './studio-set';
 
@@ -29,9 +29,6 @@ export interface StageConfig {
   zoom: number;
   focus: FocusZoom[];
 }
-
-/** Never equal to a real overlay key: forces the next draw to repaint (or clear) titles. */
-const REDRAW = '\u0000';
 
 export const DEFAULT_CONFIG: StageConfig = {
   preset: 'keynote',
@@ -65,9 +62,10 @@ interface TextLayout {
   /** Baseline of the first title line, and of the first subtitle line. */
   titleY: number;
   subY: number;
-  /** Extra virtual height (above) or width (beside) the camera renders, to make room. */
-  shift: number;
-  zoom: number;
+  /** Right edge (beside) or bottom edge (above) of the reserved text in pixels. */
+  edge: number;
+  maxWidth: number;
+  words: { value: string; x: number; y: number; width: number }[];
 }
 
 type Ctx2D = CanvasRenderingContext2D & { letterSpacing?: string; fontStretch?: string };
@@ -288,14 +286,18 @@ export class Stage {
   private cfg: StageConfig = { ...DEFAULT_CONFIG };
   private castKey = '';
   private paperKey = '';
-  private overlayKey = REDRAW;
+  private overlayDirty = true;
+  private paintedTime = -1;
   private overlayOpacity = 1;
   private paintedOpacity = 1;
   private titled = false;
-  private textKey = REDRAW;
+  private textDirty = true;
   private text: TextLayout | null = null;
   /** Width / height of the part of the frame the device should fill (excludes a side title). */
   private fitAspect = 16 / 9;
+  private viewProjection = new THREE.Matrix4();
+  private partProjection = new THREE.Matrix4();
+  private corner = new THREE.Vector3();
   /** Sub-frames per exported frame: motion blur and depth of field. 1 renders sharp. */
   samples = 1;
   /** The frame rate the shutter is timed to: a 180° shutter stays open half a frame. */
@@ -307,6 +309,7 @@ export class Stage {
   private cssWidth = 0;
   private cssHeight = 0;
   private ratio = 1;
+  private preset = getPreset(DEFAULT_CONFIG.preset);
   private shotObj: Shot;
   private focusMove = new FocusMove();
   private track: ReturnType<typeof focusTrack> = [];
@@ -351,6 +354,7 @@ export class Stage {
       this.onContextLost?.();
     });
     canvas.addEventListener('webglcontextrestored', () => {
+      this.set.shadows.invalidate();
       this.castKey = '';
       this.configure({});
       this.onContextRestored?.();
@@ -392,8 +396,7 @@ export class Stage {
     // Canvas text (titles, the demo app, the address bar) needs the real
     // typeface: redraw all of it once fonts settle.
     document.fonts?.ready.then(() => {
-      this.overlayKey = REDRAW;
-      this.textKey = REDRAW; // text widths change with the face
+      this.overlayDirty = this.textDirty = true; // text widths change with the face
       this.demo.invalidate();
       this.mobileDemo?.invalidate();
       // The address bar is baked into browser devices: rebuild them.
@@ -429,8 +432,8 @@ export class Stage {
       this.track = focusTrack(cfg.focus);
     }
     this.cfg = cfg;
-    const preset = getPreset(this.cfg.preset);
-    const kinds = preset.cast(this.cfg.device);
+    this.preset = getPreset(this.cfg.preset);
+    const kinds = this.preset.cast(this.cfg.device);
     const key = [kinds.join('+'), this.cfg.finish, this.cfg.url].join('|');
     if (key !== this.castKey) {
       this.castKey = key;
@@ -453,7 +456,7 @@ export class Stage {
         this.scene.background = null;
       }
     }
-    this.overlayKey = REDRAW;
+    this.overlayDirty = this.textDirty = true;
   }
 
   setSource(src: ScreenSource | null, release?: (source: ScreenSource) => void) {
@@ -503,7 +506,7 @@ export class Stage {
   warm(): Promise<void> {
     return Promise.all([
       this.renderer.compileAsync(this.scene, this.camera),
-      this.set.shadows.compile(this.renderer, this.scene),
+      this.set.shadows.compile(this.renderer),
       this.set.compileReflection(this.renderer, this.scene, this.camera),
     ]).then(() => {});
   }
@@ -515,13 +518,6 @@ export class Stage {
       if (this.devices.includes(d)) continue;
       await this.renderer.compileAsync(d, this.camera, this.scene);
       await this.set.compileReflection(this.renderer, d, this.camera);
-      // Its geometry may need a depth-pass variant the current cast didn't.
-      // A cut can select this device while its shaders are compiling.
-      if (this.devices.includes(d) || d.parent) continue;
-      this.scene.add(d);
-      const shadows = this.set.shadows.compile(this.renderer, this.scene);
-      this.scene.remove(d);
-      await shadows;
     }
   }
 
@@ -554,31 +550,15 @@ export class Stage {
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(cssWidth, cssHeight, false);
     this.set.setSize(this.width, this.height);
-    this.overlayKey = REDRAW; // the overlay is resized when it next has titles to draw
+    this.overlayDirty = this.textDirty = true; // the overlay is resized when it next has titles to draw
     return true;
   }
 
   private pose(t: number) {
     const cam = this.camera;
-    const { width: w, height: h } = this;
     const text = this.layoutText();
-    if (text?.beside) {
-      // Make room for a side title: render the left part of a wider virtual view, which
-      // puts the device in the right part, and frame it to that part.
-      cam.aspect = (w + text.shift) / h;
-      cam.setViewOffset(w + text.shift, h, 0, 0, w, h);
-      this.fitAspect = (w * 0.56) / h;
-    } else if (text) {
-      // Make room for a title above: render the top part of a taller virtual view.
-      cam.aspect = w / (h + text.shift);
-      cam.setViewOffset(w, h + text.shift, 0, 0, w, h);
-      this.fitAspect = cam.aspect;
-    } else {
-      cam.aspect = w / h;
-      if (cam.view) cam.clearViewOffset();
-      this.fitAspect = cam.aspect;
-    }
-    cam.zoom = text?.zoom ?? 1;
+    cam.aspect = this.width / this.height;
+    this.fitAspect = cam.aspect * (text?.beside ? 0.57 : 1);
     const s = this.shotObj;
     s.t = t;
     s.duration = this.cfg.duration;
@@ -586,7 +566,7 @@ export class Stage {
     s.exposure = 1;
     s.glint = -1;
     s.aperture = 1;
-    getPreset(this.cfg.preset).apply(s);
+    this.preset.apply(s);
     const weight = this.track.length && this.focusMove.sample(this.track, t);
     const push = weight && this.focusMove.apply(s, weight);
     this.renderer.toneMappingExposure = s.exposure;
@@ -594,19 +574,59 @@ export class Stage {
     // The studio lights drift a little through every shot, so reflections slide along the metal.
     this.scene.environmentRotation.y = (s.p - 0.5) * 0.6;
     cam.updateProjectionMatrix();
-    if (push && text) {
-      // Release the off-centre title composition as the feature takes the frame.
-      cam.projectionMatrix.elements[8] *= 1 - push;
-      cam.projectionMatrix.elements[9] *= 1 - push;
-      cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+    // Fade the words completely before releasing the safety margins into a close-up.
+    const dive = this.cfg.preset === 'dive' ? range(s.p, 0.24, 0.55) : 0;
+    const close = Math.max(push, dive);
+    const release = smoother(range(close, 0.35, 1));
+    if (release < 1) this.composeCamera(text, 1 - release);
+    for (const d of this.devices) {
+      d.screenMesh.material.envMapRotation.y = this.scene.environmentRotation.y;
+      d.refreshScreen();
     }
-    for (const d of this.devices) d.refreshScreen();
-    return push;
+    return smoother(range(close, 0, 0.35));
+  }
+
+  /** Fit the actual silhouette in the title's remaining rectangle, in normalized screen coordinates. */
+  private composeCamera(text: TextLayout | null, weight: number) {
+    const cam = this.camera;
+    cam.updateMatrixWorld();
+    this.viewProjection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const device of this.devices) {
+      for (const { node, box } of device.framingParts) {
+        node.updateWorldMatrix(true, false);
+        this.partProjection.multiplyMatrices(this.viewProjection, node.matrixWorld);
+        for (let i = 0; i < 8; i++) {
+          const p = this.corner.set(i & 1 ? box.max.x : box.min.x,
+            i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).applyMatrix4(this.partProjection);
+          x0 = Math.min(x0, p.x);
+          x1 = Math.max(x1, p.x);
+          y0 = Math.min(y0, p.y);
+          y1 = Math.max(y1, p.y);
+        }
+      }
+    }
+    const left = text?.beside ? 2 * text.edge / this.width - 1 + 0.065 : -0.91;
+    const right = 0.91, bottom = -0.91;
+    const top = text && !text.beside ? 1 - 2 * text.edge / this.height - 0.075 : 0.91;
+    const portrait = this.width < this.height;
+    const scale = Math.min(portrait ? 1.19 : 1.07, (right - left) / (x1 - x0), (top - bottom) / (y1 - y0));
+    const dx = (left + right - scale * (x0 + x1)) / 2;
+    // Use a little more of the spare space below a product with a headline above it.
+    const slack = top - bottom - scale * (y1 - y0);
+    const dy = top - scale * y1 - slack * (text && !text.beside ? (portrait ? 0.18 : 0.29) : 0.5);
+    const m = cam.projectionMatrix.elements;
+    const zoom = 1 + (scale - 1) * weight;
+    m[0] *= zoom;
+    m[5] *= zoom;
+    m[8] -= dx * weight;
+    m[9] -= dy * weight;
+    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
   }
 
   private draw(t: number) {
     this.overlayOpacity = 1 - this.pose(t);
-    this.set.update(this.renderer);
+    this.set.update(this.renderer, this.devices);
     this.renderer.render(this.scene, this.camera);
     this.drawOverlay(t);
   }
@@ -650,7 +670,7 @@ export class Stage {
       e[9] -= (e[5] * dy) / depth;
       cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     }
-    this.set.update(this.renderer);
+    this.set.update(this.renderer, this.devices);
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.scene, cam);
   }
@@ -740,21 +760,20 @@ export class Stage {
   private layoutText(): TextLayout | null {
     const { title, subtitle } = this.cfg;
     if (!title && !subtitle) return null;
+    if (!this.textDirty) return this.text;
+    this.textDirty = false;
     const { width: w, height: h } = this;
     const beside = this.titleBeside();
     // A wide device in a tall frame leaves the top third empty: bring the title down to it.
     const low = w / h < 0.7 && !this.devices.every((d) => d.portrait);
-    const key = `${title}\n${subtitle}\n${w}x${h}\n${beside}\n${low}`;
-    if (key === this.textKey && this.text) return this.text;
-    this.textKey = key;
     const c = this.octx as Ctx2D;
     c.save();
     let out: TextLayout;
     if (beside) {
       const maxW = w * 0.4;
       const t = title ? fitBlock(c, title, setTitleFont, Math.round(Math.min(h * 0.08, w * 0.05)), maxW, [[3, 0.6]], 1.08) : null;
-      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(Math.min(h * 0.03, w * 0.019)), maxW, [[3, 0.8]], 1.4) : null;
-      const gap = t && sub ? t.size * 0.6 : 0;
+      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(Math.min(h * 0.036, w * 0.023)), maxW, [[3, 0.8]], 1.4) : null;
+      const gap = t && sub ? t.size * 0.5 : 0;
       // Cap height is about 0.72 of the size: centre the block on the inked area.
       const tH = t ? (t.lines.length - 1) * t.lead + t.size * 0.74 : 0;
       const sH = sub ? (sub.lines.length - 1) * sub.lead + sub.size * 0.74 : 0;
@@ -766,29 +785,47 @@ export class Stage {
         x: Math.round(w * 0.075),
         titleY: top + (t ? t.size * 0.74 : 0),
         subY: top + tH + gap + (sub ? sub.size * 0.74 : 0),
-        shift: w * 0.42,
-        zoom: 1,
+        edge: w * 0.075 + maxW,
+        maxWidth: maxW,
+        words: [],
       };
     } else {
       const unit = Math.min(w, h * 1.25);
       const maxW = w * 0.86;
       const t = title ? fitBlock(c, title, setTitleFont, Math.round(unit * 0.054), maxW, [[1, 0.78], [2, 0.6], [3, 0.5]], 1.1) : null;
-      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(unit * 0.022), maxW * 0.92, [[1, 0.85], [2, 0.75]], 1.4) : null;
-      const titleY = h * (low ? 0.24 : 0.118);
+      const sub = subtitle ? fitBlock(c, subtitle, setSubFont, Math.round(unit * 0.027), maxW * 0.92, [[1, 0.85], [2, 0.75]], 1.4) : null;
+      const titleY = h * (low ? 0.245 : 0.104);
       const lastTitle = t ? titleY + (t.lines.length - 1) * t.lead : titleY;
-      // Each extra line pushes the device down a little and makes it a little smaller.
-      const extra = (t ? (t.lines.length - 1) * t.lead : 0) + (sub ? (sub.lines.length - 1) * sub.lead : 0);
-      const shift = h * 0.085 + extra;
+      const subY = t ? lastTitle + (sub ? sub.size * 1.68 : 0) : titleY;
+      const edge = sub ? subY + (sub.lines.length - 1) * sub.lead + sub.size * 0.62
+        : lastTitle + (t?.size ?? 0) * 0.28;
       out = {
         beside,
         title: t,
         sub,
         x: w / 2,
         titleY,
-        subY: lastTitle + (t ? t.size * 0.85 : unit * 0.046),
-        shift,
-        zoom: ((0.94 * h * 1.085) / (h + shift)) * (1 - extra / h),
+        subY,
+        edge,
+        maxWidth: maxW,
+        words: [],
       };
+    }
+    if (out.title) {
+      const b = out.title;
+      setTitleFont(c, b.size);
+      const space = c.measureText(' ').width;
+      for (let i = 0; i < b.lines.length; i++) {
+        const line = b.lines[i];
+        const natural = c.measureText(line).width;
+        const scale = Math.min(1, out.maxWidth / Math.max(1, natural));
+        let x = beside ? out.x : out.x - natural * scale / 2;
+        for (const word of line.split(' ')) {
+          const width = c.measureText(word).width * scale;
+          out.words.push({ value: word, x, y: out.titleY + i * b.lead, width });
+          x += width + space * scale;
+        }
+      }
     }
     c.restore();
     this.text = out;
@@ -798,21 +835,20 @@ export class Stage {
   private drawOverlay(t: number) {
     const text = this.layoutText();
     // Words rise out of a mask one after another; the subtitle follows the last word.
-    const words = text?.title ? text.title.lines.reduce((n, l) => n + l.split(' ').length, 0) : 0;
+    const words = text?.words.length ?? 0;
     const subStart = TITLE_START + words * WORD_STAGGER + 0.2;
     const done = t >= subStart + 0.9;
     const opacity = this.overlayOpacity;
-    const key = text ? `${this.textKey}
-${this.cfg.background}
-${done ? 'done' : t.toFixed(4)}` : '';
-    if (key === this.overlayKey && opacity === this.paintedOpacity) return;
+    const time = !text || done ? -1 : t;
+    if (!this.overlayDirty && time === this.paintedTime && opacity === this.paintedOpacity) return;
+    this.overlayDirty = false;
     this.paintedOpacity = opacity;
-    this.overlayKey = key;
+    this.paintedTime = time;
     const o = this.overlay;
-    this.titled = !!key;
+    this.titled = !!text;
     // Without titles the overlay shrinks to 1 px and leaves the compositor: no full-size
     // buffer to reallocate on every resize, and no transparent layer to blend each frame.
-    o.hidden = !key;
+    o.hidden = !text;
     if (!text) {
       if (o.width !== 1) o.width = o.height = 1;
       return;
@@ -834,36 +870,36 @@ ${done ? 'done' : t.toFixed(4)}` : '';
     if (text.title) {
       const b = text.title;
       setTitleFont(ctx, b.size);
-      const space = ctx.measureText(' ').width;
-      let n = 0;
-      b.lines.forEach((line, i) => {
-        const y = text.titleY + i * b.lead;
-        let x = text.beside ? text.x : text.x - ctx.measureText(line).width / 2;
-        ctx.save();
-        // The mask: a band around this line, so each word slides up from below its baseline.
-        ctx.beginPath();
-        ctx.rect(0, y - b.size * 1.05, w, b.size * 1.33);
-        ctx.clip();
-        for (const word of line.split(' ')) {
-          const k = easeOutQuint(range(t, TITLE_START + n * WORD_STAGGER, TITLE_START + n * WORD_STAGGER + 0.95));
-          n++;
-          if (k > 0) {
-            ctx.globalAlpha = opacity * Math.min(1, k * 1.6);
-            ctx.fillText(word, x, y + (1 - k) * b.size * 0.9);
-          }
-          x += ctx.measureText(word).width + space;
+      let lastY = -Infinity;
+      for (let i = 0; i < words; i++) {
+        const word = text.words[i];
+        if (lastY !== word.y) {
+          if (i) ctx.restore();
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, word.y - b.size * 1.05, w, b.size * 1.33);
+          ctx.clip();
+          lastY = word.y;
         }
-        ctx.restore();
-      });
+        const start = TITLE_START + i * WORD_STAGGER;
+        const k = easeOutQuint(range(t, start, start + 0.95));
+        if (k > 0) {
+          ctx.globalAlpha = opacity * Math.min(1, k * 1.6);
+          ctx.fillText(word.value, word.x, word.y + (1 - k) * b.size * 0.9, word.width);
+        }
+      }
+      if (words) ctx.restore();
     }
     if (text.sub) {
       const b = text.sub;
       const k = easeOutCubic(range(t, text.title ? subStart : TITLE_START, (text.title ? subStart : TITLE_START) + 0.9));
-      ctx.globalAlpha = opacity * k * 0.74;
+      ctx.globalAlpha = opacity * k * 0.91;
       ctx.textAlign = text.beside ? 'left' : 'center';
       setSubFont(ctx, b.size);
       const dy = (1 - k) * b.size * 0.7;
-      b.lines.forEach((line, i) => ctx.fillText(line, text.x, text.subY + i * b.lead + dy));
+      for (let i = 0; i < b.lines.length; i++) {
+        ctx.fillText(b.lines[i], text.x, text.subY + i * b.lead + dy, text.maxWidth);
+      }
     }
     ctx.restore();
   }

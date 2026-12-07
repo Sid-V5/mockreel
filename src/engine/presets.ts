@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Device, DeviceKind } from './devices';
-import { deg, drift, easeInOutCubic, easeInOutQuart, easeInOutSine, easeOutCubic, easeOutExpo, float, glide, lerp, range, smoother } from './motion';
+import { deg, drift, easeInOutCubic, easeInOutSine, easeOutCubic, easeOutExpo, float, glide, lerp, range, smoother } from './motion';
 
 export interface Shot {
   t: number; // seconds
@@ -91,9 +91,9 @@ export const PRESETS: Preset[] = [
       if (d.kind === 'laptop') {
         // A hand-paced open: eases out of closed, eases into the stop.
         d.rotation.y = lerp(deg(-24), deg(-6), easeInOutSine(s.p));
-        const open = easeInOutQuart(range(s.t, 0.35, 2.3));
+        const open = smoother(range(s.t, 0.12, 1.85));
         d.setOpen(lerp(0, 108, open));
-        d.setPower(powerOn(s.t, 1.55));
+        d.setPower(powerOn(s.t, 0.78));
         // The camera tilts up with the lid: aimed at the closed laptop, then at the screen.
         const aim = focus(d);
         aim.y = lerp(0.3, aim.y, smoother(range(s.t, 0.2, 2.6)));
@@ -104,7 +104,7 @@ export const PRESETS: Preset[] = [
         const turn = easeOutExpo(range(s.t, 0.2, 2.6));
         d.rotation.y = lerp(deg(-82), deg(-10), turn);
         d.rotation.x = lerp(deg(8), deg(-4), turn);
-        d.setPower(powerOn(s.t, 1.1));
+        d.setPower(powerOn(s.t, 0.20));
         s.orbit(focus(d), lerp(-16, 6, k), lerp(16, 7, k), s.fit(d) * lerp(1.22, 0.98, k));
       }
       s.glint = easeInOutSine(range(s.t, 2.9, 4.0));
@@ -163,25 +163,24 @@ export const PRESETS: Preset[] = [
       const d = s.devices[0];
       reset(d);
       d.position.y = lift(d);
-      d.rotation.y = deg(-20) - deg(360) * smoother(range(s.t, 0.2, s.duration - 0.3));
+      d.rotation.y = deg(26 - 360 * (0.18 * glide(s.p) + 0.82 * smoother(range(s.p, 0.03, 0.46))));
       s.orbit(focus(d), 0, lerp(18, 13, easeInOutSine(s.p)), s.fit(d) * lerp(1.2, 1.08, easeInOutSine(s.p)));
     },
   },
   {
     id: 'flip',
     name: 'Flip',
-    blurb: 'Starts facing away, winds up, flips around, then pushes in.',
+    blurb: 'Turns from a rear three-quarter view to the screen, then pushes in.',
     duration: 5,
     still: 0.5,
     cast: (m) => [m],
     apply(s) {
       const d = s.devices[0];
       reset(d);
-      // Anticipation: a small wind-up the other way before the turn.
-      const wind = easeInOutSine(range(s.t, 0.1, 0.45)) * (1 - easeInOutCubic(range(s.t, 0.45, 0.9)));
-      const flip = easeInOutQuart(range(s.t, 0.4, 1.75));
+      // A shallow rear three-quarter catches the strip, then the panel turns into view.
+      const flip = smoother(range(s.t, 0.03, 1.42));
       const base = d.kind === 'laptop' ? 0 : -8;
-      d.rotation.y = deg(lerp(180, base, flip) + wind * 12);
+      d.rotation.y = deg(lerp(133, base, flip));
       if (d.kind === 'laptop') {
         d.setOpen(lerp(85, 108, flip));
       } else {
@@ -262,17 +261,16 @@ export const PRESETS: Preset[] = [
       if (a.kind !== 'laptop') a.rotation.x = deg(-4);
       // The phone stands on the paper in front of the laptop's right corner, clear of
       // it (checked against every frame), and glides in along the floor.
-      const pin = easeOutExpo(range(s.t, 0.45, 2.6));
-      const rest = b.half[1] + 0.004;
-      b.position.set(lerp(3.9, 1.9, pin), rest, lerp(1.4, 0.8, pin));
-      b.rotation.y = lerp(deg(-64), deg(-24), pin);
-      b.setPower(powerOn(s.t, 1.4));
+      const pin = glide(range(s.t, 0.06, 2.15), 0.23);
+      const rest = -b.framingParts[0].box.min.y + 0.003;
+      b.position.set(lerp(2.45, 1.60, pin), rest, lerp(0.95, 0.65, pin));
+      b.rotation.y = lerp(deg(-34), deg(-17), pin);
       const k = glide(s.p, 0.3);
       s.orbit(
         _target.set(0.6, 0.78 + (a.kind === 'laptop' ? 0 : a.position.y * 0.35), 0.35),
         lerp(-24, 5, k),
         lerp(16, 9, k),
-        s.fit(2.6) * lerp(1.12, 0.98, k),
+        s.fit(a) * lerp(1.25, 1.06, k),
       );
       s.glint = easeInOutSine(range(s.t, 3.0, 4.1));
     },

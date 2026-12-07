@@ -81,24 +81,21 @@ function metal(color: string, roughness = 0.3) {
   // studio strip lights. Anisotropy gives the faint brushed stretch.
   return new THREE.MeshPhysicalMaterial({
     color,
-    metalness: 1,
+    metalness: 0.94,
     roughness,
-    anisotropy: 0.25,
-    clearcoat: 0.15,
-    clearcoatRoughness: 0.35,
+    anisotropy: 0.32,
   });
 }
 
 function glassBlack() {
-  // Satin, not mirror: the screen beside it shows no reflection, so a sharp softbox
-  // reflection on the bezel alone reads as a glitch rather than as glass.
+  // Carry the softbox reflection around the edge of the panel.
   return new THREE.MeshPhysicalMaterial({
     color: '#050608',
     metalness: 0,
-    roughness: 0.3,
-    clearcoat: 0.3,
+    roughness: 0.22,
+    clearcoat: 0.2,
     clearcoatRoughness: 0.2,
-    envMapIntensity: 0.3,
+    envMapIntensity: 0.58,
   });
 }
 
@@ -112,28 +109,32 @@ export const GLINT = { value: -9 };
 function screenMaterial() {
   // Unlit content (true colours, no light glare) plus a faint additive
   // environment reflection so the glass still catches the studio as it moves.
-  const m = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    combine: THREE.AddOperation,
-    reflectivity: 0.05,
-  });
-  m.envMap = Device.env;
+  const m = new THREE.MeshBasicMaterial({ envMap: Device.env });
   m.toneMapped = false;
   decodeSrgbMap(m);
   const decode = m.onBeforeCompile;
   m.onBeforeCompile = (shader, renderer) => {
     decode(shader, renderer);
     shader.uniforms.glint = GLINT;
-    shader.fragmentShader = `uniform float glint;\n${shader.fragmentShader.replace(
-      '#include <envmap_fragment>',
-      `#include <envmap_fragment>
-      #ifdef USE_MAP
-        // A soft diagonal band of light, as when a studio light slides across glass.
-        float along = (vMapUv.x + (1.0 - vMapUv.y) * 0.55) / 1.55;
-        float band = exp(-pow((along - glint) / 0.05, 2.0));
-        outgoingLight += vec3(0.16 * band);
-      #endif`,
-    )}`;
+    shader.vertexShader = `varying vec3 vGlassRay; varying float vGrazing;\n${shader.vertexShader}`
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vec3 incident = normalize((modelMatrix * vec4(position, 1.0)).xyz - cameraPosition);
+        vec3 face = normalize(modelMatrix[2].xyz);
+        vGlassRay = reflect(incident, face);
+        vGrazing = 1.0 - clamp(dot(-incident, face), 0.0, 1.0);`);
+    shader.fragmentShader = `uniform float glint; varying vec3 vGlassRay; varying float vGrazing;\n${shader.fragmentShader}`
+      .replace('#include <envmap_fragment>', `
+        // Use the same filtered softboxes as the aluminium, with a dielectric grazing response.
+        #ifdef ENVMAP_TYPE_PMREM
+          vec3 card = textureLod(envMap, envMapRotation * normalize(vGlassRay), roughnessToMip(0.19)).rgb;
+          float fresnel = 0.0003 + 0.030 * vGrazing * vGrazing * vGrazing;
+          float light = min(dot(card, vec3(0.2126, 0.7152, 0.0722)), 1.8) * fresnel;
+          #ifdef USE_MAP
+            float along = (vMapUv.x + (1.0 - vMapUv.y) * 0.55) / 1.55;
+            light += 0.012 * (1.0 - smoothstep(0.0, 0.10, abs(along - glint)));
+          #endif
+          outgoingLight = mix(outgoingLight, vec3(1.0), light);
+        #endif`);
   };
   m.customProgramCacheKey = () => 'mockreel-screen';
   return m;
@@ -163,7 +164,7 @@ function decodeSrgbMap<M extends THREE.MeshBasicMaterial | THREE.MeshStandardMat
  * keyboard: a short function row, the number row, three letter rows, and the
  * bottom row with the space bar and the inverted-T arrows. Top surfaces sit at y = 0.
  */
-const capsCache = new Map<number, { geometry: THREE.BufferGeometry; depth: number }>();
+const capsCache = new Map<number, { geometry: THREE.BufferGeometry; depth: number; legends: HTMLCanvasElement }>();
 
 /** Built once per width and shared by every laptop (all finishes, both GL contexts). */
 function keyCaps(width: number) {
@@ -178,9 +179,9 @@ function keyCaps(width: number) {
 
 function buildKeyCaps(width: number) {
   const u = width / 15;
-  const gap = u * 0.13;
+  const gap = u * 0.14;
   const fnH = u * 0.58;
-  const cap = 0.0045;
+  const cap = 0.008;
   const rows: number[][] = [
     Array(14).fill(15 / 14),
     [...Array(13).fill(1), 2],
@@ -190,10 +191,33 @@ function buildKeyCaps(width: number) {
     [1, 1, 1, 1.25, 5.5, 1.25, 1, 1, 1, 1],
   ];
   const depth = fnH + u * 5;
+  // One printed atlas on the merged keys keeps small legends stable under minification.
+  const legends = document.createElement('canvas');
+  legends.width = 1024;
+  legends.height = Math.round(1024 * depth / width);
+  const ink = legends.getContext('2d')!;
+  ink.fillStyle = '#292c31';
+  ink.fillRect(0, 0, legends.width, legends.height);
+  ink.fillStyle = '#aaadb3';
+  ink.font = '500 16px Arial';
+  ink.textAlign = 'center';
+  ink.textBaseline = 'middle';
+  const labels = [
+    ['esc', ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1)), ''],
+    Array.from('~1234567890-=⌫'),
+    ['tab', ...'QWERTYUIOP[]', ''],
+    ['caps', ...'ASDFGHJKL', ';', "'", 'return'],
+    ['shift', ...'ZXCVBNM,./', 'shift'],
+    ['fn', 'ctrl', 'alt', 'cmd', '', 'cmd', 'alt'],
+  ];
   const parts: THREE.BufferGeometry[] = [];
   const key = (x: number, z: number, w: number, d: number) => {
-    const g = extruded(w - gap, d - gap, Math.min(0.014, (d - gap) / 3), cap, 0.0012, false, 3, 1).rotateX(-Math.PI / 2);
-    g.translate(x + w / 2, -cap / 2 - 0.0012, z + d / 2);
+    const g = extruded(w - gap, d - gap, Math.min(0.018, (d - gap) / 3), cap, 0.003, false, 3, 1).rotateX(-Math.PI / 2);
+    g.translate(x + w / 2, -cap / 2 - 0.003, z + d / 2);
+    const pos = g.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      g.attributes.uv.setXY(i, 0.5 + pos.getX(i) / width, 0.5 - pos.getZ(i) / depth);
+    }
     parts.push(g);
   };
   let z = -depth / 2;
@@ -202,6 +226,8 @@ function buildKeyCaps(width: number) {
     let x = -width / 2;
     row.forEach((n, i) => {
       const w = n * u;
+      ink.fillText(labels[r][i] ?? '', (0.5 + (x + w / 2) / width) * legends.width,
+        (0.5 + (z + d / 2) / depth) * legends.height);
       if (r === 5 && i >= 7) {
         // Arrows: half-height left and right, up and down stacked in the middle.
         if (i === 8) {
@@ -219,7 +245,7 @@ function buildKeyCaps(width: number) {
   });
   const merged = mergeGeometries(parts);
   parts.forEach((g) => g.dispose());
-  return { geometry: merged, depth };
+  return { geometry: merged, depth, legends };
 }
 
 function urlBarTexture(url: string) {
@@ -316,6 +342,17 @@ export abstract class Device extends THREE.Group {
     height: 1,
     aspect: 1,
   };
+  /** A moving lid gets its own box so the camera needn't reserve the entire hinge arc. */
+  readonly framingParts: { node: THREE.Object3D; box: THREE.Box3; unitToBox: THREE.Matrix4 }[] = [];
+
+  protected framePart(node: THREE.Object3D, width: number, height: number, depth: number, centreY = 0, centreZ = 0) {
+    const unitToBox = new THREE.Matrix4().makeScale(width, height, depth).setPosition(0, centreY, centreZ);
+    this.framingParts.push({ node, unitToBox, box: new THREE.Box3(
+      new THREE.Vector3(-width / 2, centreY - height / 2, centreZ - depth / 2),
+      new THREE.Vector3(width / 2, centreY + height / 2, centreZ + depth / 2),
+    ) });
+  }
+
   castAll() {
     this.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) o.castShadow = true;
@@ -336,10 +373,11 @@ export class Laptop extends Device {
     const W = 3.0;
     const D = 2.08;
     const T = 0.075;
-    const body = metal(f.body);
+    const body = metal(f.body, 0.27);
+    this.framePart(this, W, T + 0.014, D, T / 2);
 
     // Rounded corners in plan view, like the real thing; the extrusion runs along y.
-    const base = new THREE.Mesh(extruded(W, D, 0.1, T - 0.03, 0.015, true).rotateX(-Math.PI / 2), body);
+    const base = new THREE.Mesh(extruded(W, D, 0.1, T - 0.044, 0.022, true).rotateX(-Math.PI / 2), body);
     base.position.y = T / 2;
     this.add(base);
 
@@ -353,8 +391,11 @@ export class Laptop extends Device {
     deck.rotation.x = -Math.PI / 2;
     deck.position.set(0, T + 0.0006, deckZ);
     this.add(deck);
-    const caps = new THREE.Mesh(keys.geometry, new THREE.MeshStandardMaterial({ color: '#111215', roughness: 0.48, metalness: 0 }));
-    caps.position.set(0, T + 0.0052, deckZ);
+    const lettering = new THREE.CanvasTexture(keys.legends);
+    lettering.colorSpace = THREE.SRGBColorSpace;
+    lettering.anisotropy = 8;
+    const caps = new THREE.Mesh(keys.geometry, new THREE.MeshPhysicalMaterial({ map: lettering, roughness: 0.68, specularIntensity: 0.18 }));
+    caps.position.set(0, T + 0.0105, deckZ);
     this.add(caps);
 
     // Trackpad: a satin glass slab with a fine groove around it.
@@ -364,7 +405,7 @@ export class Laptop extends Device {
     groove.position.set(0, T + 0.0005, pz);
     const pad = new THREE.Mesh(
       roundedPlane(W * 0.4, D * 0.3, 0.05),
-      new THREE.MeshPhysicalMaterial({ color: f.body, metalness: 1, roughness: 0.44 }),
+      new THREE.MeshStandardMaterial({ color: f.body, metalness: 0.91, roughness: 0.46 }),
     );
     pad.rotation.x = -Math.PI / 2;
     pad.position.set(0, T + 0.001, pz);
@@ -372,20 +413,21 @@ export class Laptop extends Device {
 
     // Hinge barrel along the back edge, in a darker anodised finish.
     const hinge = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.036, 0.036, W * 0.8, 32).rotateZ(Math.PI / 2),
-      new THREE.MeshPhysicalMaterial({ color: f.dark, metalness: 1, roughness: 0.35 }),
+      new THREE.CylinderGeometry(0.033, 0.033, W * 0.74, 32).rotateZ(Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: f.dark, metalness: 0.66, roughness: 0.36 }),
     );
-    hinge.position.set(0, T * 0.62, -D / 2 + 0.04);
+    hinge.position.set(0, T * 0.98, -D / 2 + 0.074);
     this.add(hinge);
 
     // Lid pivots on the hinge, a little above the deck so it closes over the keys.
     this.lid.position.set(0, T + 0.007, -D / 2 + 0.03);
     this.add(this.lid);
-    const sw = W - 0.11;
+    const sw = W - 0.075;
     const sh = sw / this.screenAspect;
-    const chin = 0.075;
-    const LH = sh + chin + 0.055;
+    const chin = 0.052;
+    const LH = sh + chin + 0.037;
     const LT = 0.035;
+    this.framePart(this.lid, W, LH, LT + 0.006, LH / 2, -LT / 2);
     const shell = new THREE.Mesh(extruded(W, LH, 0.11, LT - 0.02, 0.01, true), body);
     shell.position.set(0, LH / 2, -LT / 2);
     this.lid.add(shell);
@@ -400,7 +442,7 @@ export class Laptop extends Device {
     this.lid.add(this.screen);
 
     const cam = new THREE.Mesh(new THREE.CircleGeometry(0.011, 20), new THREE.MeshBasicMaterial({ color: '#1d2430' }));
-    cam.position.set(0, LH - 0.0275, 0.003);
+    cam.position.set(0, LH - 0.019, 0.003);
     this.lid.add(cam);
 
     this.castAll();
@@ -427,12 +469,13 @@ class Slate extends Device {
     const H = phone ? 1.62 : 1.5;
     const R = phone ? 0.13 : 0.11;
     const DEPTH = phone ? 0.075 : 0.055;
-    const bezel = phone ? 0.028 : 0.07;
+    const bezel = phone ? 0.024 : 0.052;
+    this.framePart(this, W + 0.016, H, DEPTH + (phone ? 0.10 : 0.01), 0, phone ? -0.045 : 0);
     this.size = phone ? 0.9 : 1.3;
     this.half = phone ? [0.42, 0.84] : [1.04, 0.8];
 
     // Rougher than the laptop: a broad sheen keeps the edge reading as metal from the front.
-    const frame = new THREE.Mesh(extruded(W, H, R, DEPTH * 0.6, DEPTH * 0.2), metal(f.body, 0.38));
+    const frame = new THREE.Mesh(extruded(W, H, R, DEPTH * 0.6, DEPTH * 0.2), metal(f.body, 0.30));
     this.add(frame);
 
     const glass = new THREE.Mesh(roundedPlane(W - 0.006, H - 0.006, R - 0.004, 16), glassBlack());
@@ -517,12 +560,13 @@ export class BrowserWindow extends Device {
     const bar = 0.17;
     const sh = W / this.screenAspect;
     const H = sh + bar;
+    this.framePart(this, W, H, 0.046);
     // Matte, like a real app window. A clearcoat's grazing-angle reflection drew a
     // sub-pixel dark rim along the rounded edges that aliased into dashes.
     const chrome = new THREE.MeshStandardMaterial({
-      color: darkChrome ? '#1e1e1e' : '#f3f3f2',
-      roughness: 0.6,
-      metalness: 0,
+      color: darkChrome ? FINISHES[finish].body : finish === 'sand' ? '#e2d6c2' : '#dfe1e4',
+      roughness: 0.38,
+      metalness: 0.26,
     });
     const panel = new THREE.Mesh(new RoundedBoxGeometry(W, H, 0.04, 4, 0.02), chrome);
     this.add(panel);

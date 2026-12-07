@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Device } from './devices';
 import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
 import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
@@ -49,7 +50,7 @@ const FloorReflectionShader = {
         c += min(textureLod(tDiffuse, uv + vec2(cos(a), sin(a)) * d, lod).rgb, vec3(0.6));
       }
       c /= 12.0;
-      gl_FragColor = vec4(c * strength * fade, 1.0);
+      gl_FragColor = vec4(c, strength * fade);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,
@@ -101,7 +102,7 @@ function studioEnvironment(renderer: THREE.WebGLRenderer) {
   const env = new THREE.Scene();
   const room = new THREE.Mesh(
     new THREE.BoxGeometry(24, 14, 24),
-    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.06, 0.06, 0.06), side: THREE.BackSide }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.045, 0.05, 0.06), side: THREE.BackSide }),
   );
   env.add(room);
   const panel = (w: number, h: number, power: number, x: number, y: number, z: number) => {
@@ -127,16 +128,16 @@ function studioEnvironment(renderer: THREE.WebGLRenderer) {
   g.fillRect(0, 0, 4, 128);
   const gradTex = new THREE.CanvasTexture(grad);
   const top = new THREE.Mesh(
-    new THREE.PlaneGeometry(11, 6),
+    new THREE.PlaneGeometry(9, 6.5),
     new THREE.MeshBasicMaterial({ map: gradTex, color: new THREE.Color(2.4, 2.4, 2.4), side: THREE.DoubleSide }),
   );
-  top.position.set(0, 6.5, 0.5);
+  top.position.set(-2.1, 6.5, -0.8);
   top.rotation.x = Math.PI / 2; // facing down; texture v runs back (bright) to front (dim)
   env.add(top);
-  panel(1.4, 8, 3.2, -7, 1.5, 2); // left strip
-  panel(1.4, 8, 1.5, 7, 1.5, -1.5); // right strip
-  panel(8, 2.2, 0.9, 0, 0.2, 9); // low front bounce card
-  panel(3, 3, 1.4, -3, 2, -8); // kicker behind
+  panel(3.6, 8, 3.4, -6, 2.4, 2.0); // left strip
+  panel(1.35, 10, 3.8, 6, 1.2, -2.0); // right strip
+  panel(8, 1.8, 1.25, 1.4, 0.4, 8); // low front bounce card
+  panel(7.5, 3, 2.5, -2.8, 3.0, -7); // kicker behind
   const pmrem = new THREE.PMREMGenerator(renderer);
   const tex = pmrem.fromScene(env, 0.02).texture;
   pmrem.dispose();
@@ -155,8 +156,11 @@ export class ContactShadows {
   readonly group = new THREE.Group();
   private rt: THREE.WebGLRenderTarget;
   private rtBlur: THREE.WebGLRenderTarget;
+  private contact: THREE.WebGLRenderTarget;
   private cam: THREE.OrthographicCamera;
-  private depth: THREE.MeshDepthMaterial;
+  private casters: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshDepthMaterial>;
+  private transform = new THREE.Matrix4();
+  private previous = new THREE.Matrix4();
   private hBlur: THREE.ShaderMaterial;
   private vBlur: THREE.ShaderMaterial;
   private blurPlane: THREE.Mesh;
@@ -170,7 +174,8 @@ export class ContactShadows {
   ) {
     this.rt = new THREE.WebGLRenderTarget(resolution, resolution);
     this.rt.texture.generateMipmaps = false;
-    this.rtBlur = new THREE.WebGLRenderTarget(resolution, resolution);
+    this.rtBlur = new THREE.WebGLRenderTarget(resolution, resolution, { depthBuffer: false });
+    this.contact = this.rtBlur.clone();
     this.rtBlur.texture.generateMipmaps = false;
 
     const geo = new THREE.PlaneGeometry(width, depthSize).rotateX(Math.PI / 2);
@@ -178,6 +183,17 @@ export class ContactShadows {
       geo,
       new THREE.MeshBasicMaterial({ map: this.rt.texture, transparent: true, depthWrite: false, opacity: 0.85 }),
     );
+    // A narrow core anchors grounded devices. Raised devices should only cast a soft penumbra.
+    this.plane.material.onBeforeCompile = (shader) => {
+      shader.uniforms.contactMap = { value: this.contact.texture };
+      shader.fragmentShader = 'uniform sampler2D contactMap;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+         float core = texture2D(contactMap, vMapUv).a;
+         float contact = smoothstep(0.66, 1.0, core) * core;
+         diffuseColor.a = opacity * (1.0 - (1.0 - 0.70 * sampledDiffuseColor.a) * (1.0 - 0.86 * contact));`,
+      );
+    };
     this.plane.renderOrder = 1;
     this.plane.scale.y = -1;
     this.group.add(this.plane);
@@ -188,19 +204,22 @@ export class ContactShadows {
 
     this.cam = new THREE.OrthographicCamera(-width / 2, width / 2, depthSize / 2, -depthSize / 2, 0, height);
     this.cam.rotation.x = Math.PI / 2;
+    this.cam.position.y = -0.08; // Include the underside of a base resting on the paper.
     this.group.add(this.cam);
 
-    this.depth = new THREE.MeshDepthMaterial();
-    this.depth.userData.darkness = { value: 1.6 };
-    this.depth.onBeforeCompile = (shader) => {
-      shader.uniforms.darkness = this.depth.userData.darkness;
-      shader.fragmentShader = `uniform float darkness;\n${shader.fragmentShader.replace(
+    const depth = new THREE.MeshDepthMaterial();
+    depth.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
         'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-        'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );',
-      )}`;
+        'gl_FragColor = vec4( vec3( 0.0 ), pow( 1.0 - fragCoordZ, 2.6 ) * 1.35 );',
+      );
     };
-    this.depth.depthTest = false;
-    this.depth.depthWrite = false;
+    // At shadow resolution the blurred silhouette only needs the rigid case and lid.
+    // Two devices with two rigid parts each fit in a single depth draw.
+    this.casters = new THREE.InstancedMesh(new THREE.BoxGeometry(), depth, 4);
+    this.casters.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.casters.frustumCulled = false;
+    this.invalidate();
 
     this.hBlur = new THREE.ShaderMaterial(HorizontalBlurShader);
     this.hBlur.depthTest = false;
@@ -212,93 +231,108 @@ export class ContactShadows {
     this.plane.material.opacity = v;
   }
 
-  /**
-   * Compile this pass's shaders in parallel. They aren't in the scene graph (an override
-   * material and two blur passes), so `compileAsync(scene)` misses them and the first
-   * frame would block on them. Variants must match the real pass: it renders into a
-   * target (linear output, no tone mapping), with the scene's lights for the depth pass
-   * and none for the blurs, and once per kind of geometry the casters use.
-   */
-  compile(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Promise<unknown> {
-    const depth = new THREE.Group();
-    const seen = new Set<string>();
-    scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh || m === this.plane || m === this.blurPlane) return;
-      const instanced = (m as unknown as THREE.InstancedMesh).isInstancedMesh === true;
-      if (m.type !== 'Mesh' && !instanced) return;
-      const g = m.geometry;
-      const key = `${m.type}|${Object.keys(g.attributes).sort()}|${Object.keys(g.morphAttributes).sort()}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      depth.add(instanced ? new THREE.InstancedMesh(g, this.depth, 1) : new THREE.Mesh(g, this.depth));
-    });
+  invalidate() {
+    this.casters.count = 0;
+  }
+
+  compile(renderer: THREE.WebGLRenderer): Promise<unknown> {
     const blur = new THREE.Group();
     blur.add(new THREE.Mesh(this.blurPlane.geometry, this.hBlur), new THREE.Mesh(this.blurPlane.geometry, this.vBlur));
     const prev = renderer.getRenderTarget();
     renderer.setRenderTarget(this.rt);
-    const done = Promise.all([renderer.compileAsync(depth, this.cam, scene), renderer.compileAsync(blur, this.cam)]);
+    const done = Promise.all([renderer.compileAsync(this.casters, this.cam), renderer.compileAsync(blur, this.cam)]);
     renderer.setRenderTarget(prev);
     return done;
   }
 
-  private blur(renderer: THREE.WebGLRenderer, amount: number) {
+  private blur(renderer: THREE.WebGLRenderer, amount: number, input: THREE.WebGLRenderTarget, output: THREE.WebGLRenderTarget) {
     this.blurPlane.visible = true;
     this.blurPlane.material = this.hBlur;
-    this.hBlur.uniforms.tDiffuse.value = this.rt.texture;
+    this.hBlur.uniforms.tDiffuse.value = input.texture;
     this.hBlur.uniforms.h.value = amount / 256;
     renderer.setRenderTarget(this.rtBlur);
     renderer.render(this.blurPlane, this.cam);
     this.blurPlane.material = this.vBlur;
     this.vBlur.uniforms.tDiffuse.value = this.rtBlur.texture;
     this.vBlur.uniforms.v.value = amount / 256;
-    renderer.setRenderTarget(this.rt);
+    renderer.setRenderTarget(output);
     renderer.render(this.blurPlane, this.cam);
     this.blurPlane.visible = false;
   }
 
-  /** Render the depth of `casters` from below and blur it into the shadow texture. */
-  update(renderer: THREE.WebGLRenderer, scene: THREE.Scene, hidden: THREE.Object3D[], blur = 2.8) {
-    const bg = scene.background;
+  update(renderer: THREE.WebGLRenderer, devices: readonly Device[]) {
+    let count = 0;
+    let moved = false;
+    for (const device of devices) {
+      for (const part of device.framingParts) {
+        part.node.updateWorldMatrix(true, false);
+        this.transform.multiplyMatrices(part.node.matrixWorld, part.unitToBox);
+        // Instance data is float32, so compare at upload precision.
+        for (let i = 0; i < 16; i++) this.transform.elements[i] = Math.fround(this.transform.elements[i]);
+        this.casters.getMatrixAt(count, this.previous);
+        if (!this.previous.equals(this.transform)) {
+          this.casters.setMatrixAt(count, this.transform);
+          moved = true;
+        }
+        count++;
+      }
+    }
+    if (!moved && count === this.casters.count) return;
+    this.casters.count = count;
+    this.casters.instanceMatrix.needsUpdate = true;
     const prevTarget = renderer.getRenderTarget();
     const prevAlpha = renderer.getClearAlpha();
-    const prevAuto = renderer.shadowMap.autoUpdate;
-    scene.background = null;
-    const vis = hidden.map((o) => o.visible);
-    hidden.forEach((o) => (o.visible = false));
-    this.plane.visible = false;
     renderer.setClearAlpha(0);
-    scene.overrideMaterial = this.depth;
+    this.cam.updateWorldMatrix(true, false);
     renderer.setRenderTarget(this.rt);
-    renderer.clear();
-    renderer.render(scene, this.cam);
-    scene.overrideMaterial = null;
-    this.blur(renderer, blur);
-    this.blur(renderer, blur * 0.4);
+    renderer.render(this.casters, this.cam);
+    this.blur(renderer, 0.46, this.rt, this.contact);
+    this.blur(renderer, 3.6, this.contact, this.rt);
     renderer.setRenderTarget(prevTarget);
     renderer.setClearAlpha(prevAlpha);
-    renderer.shadowMap.autoUpdate = prevAuto;
-    hidden.forEach((o, i) => (o.visible = vis[i]));
-    this.plane.visible = true;
-    scene.background = bg;
   }
 
   dispose() {
     this.rt.dispose();
     this.rtBlur.dispose();
+    this.contact.dispose();
     this.plane.geometry.dispose();
     this.plane.material.dispose();
-    this.depth.dispose();
+    this.casters.geometry.dispose();
+    this.casters.material.dispose();
+    this.casters.dispose();
     this.hBlur.dispose();
     this.vBlur.dispose();
   }
 }
 
+/** Matte paper only needs the broad illumination of the floor card and wall wash. */
+function paperMaterial() {
+  const paper = new THREE.MeshBasicMaterial({ dithering: true });
+  paper.onBeforeCompile = (shader) => {
+    shader.vertexShader = 'varying vec3 vPaper;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n vPaper = position;',
+    );
+    shader.fragmentShader = 'varying vec3 vPaper;\n' + shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `vec2 floorCard = (vPaper.xz + vec2(1.3, 1.0)) * vec2(0.24, 0.27);
+       vec2 wallCard = (vPaper.xy - vec2(-2.2, 2.6)) * vec2(0.23, 0.32);
+       float pool = mix(exp2(-dot(floorCard, floorCard)), exp2(-dot(wallCard, wallCard)),
+                        (1.0 - smoothstep(-8.0, -3.5, vPaper.z)));
+       outgoingLight = outgoingLight * (0.68 + 1.46 * pool) + vec3(0.006 + 0.046 * pool);
+       #include <opaque_fragment>`,
+    );
+  };
+  return paper;
+}
+
 export class StudioSet {
-  readonly sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  readonly sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   readonly shadows: ContactShadows;
   readonly environment: THREE.Texture;
   private floor: Reflector | null = null;
+  private fill = new THREE.DirectionalLight('#eaf0ff');
+  private rim = new THREE.DirectionalLight('#f5f8ff');
 
   constructor(
     readonly scene: THREE.Scene,
@@ -311,17 +345,14 @@ export class StudioSet {
     scene.environment = this.environment;
     scene.environmentIntensity = 1;
 
-    this.sweep = new THREE.Mesh(
-      sweepGeometry(),
-      new THREE.MeshStandardMaterial({ color: '#3b3b3b', roughness: 0.92, metalness: 0, envMapIntensity: 0.12, dithering: true }),
-    );
+    this.sweep = new THREE.Mesh(sweepGeometry(), paperMaterial());
     scene.add(this.sweep);
 
     this.shadows.group.position.y = 0.002;
     scene.add(this.shadows.group);
 
     if (reflections) {
-      const floor = new Reflector(new THREE.PlaneGeometry(12, 9).rotateX(-Math.PI / 2), {
+      const floor = new Reflector(new THREE.PlaneGeometry(12, 9), {
         textureWidth: 512,
         textureHeight: 512,
         multisample: 0,
@@ -335,15 +366,20 @@ export class StudioSet {
       mat.transparent = true;
       mat.blending = THREE.AdditiveBlending;
       mat.depthWrite = false;
+      // Reflector derives its mirror normal from the object's +Z axis.
+      floor.rotation.x = -Math.PI / 2;
       floor.position.set(0, 0.001, 0.5);
       floor.renderOrder = 0;
       // Reflect the devices only: hide the paper and the shadow while the mirror renders.
       const render = floor.onBeforeRender.bind(floor);
       floor.onBeforeRender = (r, s, c, g, m, gr) => {
         const paper = this.sweep.visible;
+        const backdrop = s.background;
+        s.background = null;
         this.sweep.visible = false;
         this.shadows.group.visible = false;
         render(r, s, c, g, m, gr);
+        s.background = backdrop;
         this.sweep.visible = paper;
         this.shadows.group.visible = true;
       };
@@ -352,24 +388,19 @@ export class StudioSet {
       this.floor = floor;
     }
 
-    // Key: a big soft spot — its falloff paints the sweep like a real softbox.
-    const key = new THREE.SpotLight('#ffffff', 3.3, 0, 0.62, 1, 0);
+    // Keep the direct key on the device; the paper has its own broad wash.
+    const key = new THREE.SpotLight('#fff6ed', 3.9, 0, 0.76, 1, 0);
     // From the side, not the front: its mirror angle off a flat deck stays away from the
     // camera, so a laptop's top reads as brushed metal instead of a white sheet.
     key.position.set(-8, 9, 2.5);
     key.target.position.set(0.4, 0.6, -1.2);
-    const fill = new THREE.DirectionalLight('#ffffff', 0.55);
+    const fill = this.fill;
     fill.position.set(6, 2.5, 8);
     // High behind: it outlines edges without mirroring off flat tops into the lens.
-    const rim = new THREE.DirectionalLight('#ffffff', 1.7);
-    rim.position.set(3, 11, -7);
-    const sky = new THREE.HemisphereLight('#ffffff', '#6b6b6b', 0.42);
-    // A soft pool of light on the wall behind the device: separates the silhouette
-    // from the paper, the way a background light does in a product shoot.
-    const pool = new THREE.SpotLight('#ffffff', 2.4, 0, 0.55, 1, 0);
-    pool.position.set(0, 0.3, -1.2);
-    pool.target.position.set(0.6, 3.2, -9);
-    scene.add(key, key.target, fill, rim, sky, pool, pool.target);
+    const rim = this.rim;
+    rim.position.set(6, 7.5, -4);
+    const sky = new THREE.HemisphereLight('#edf2ff', '#806e62', 0.24);
+    scene.add(key, key.target, fill, rim, sky);
   }
 
   /** The reflection target follows the canvas at a third of its size: it's blurred anyway. */
@@ -396,13 +427,17 @@ export class StudioSet {
       (this.floor.material as THREE.ShaderMaterial).uniforms.strength.value = gloss;
     }
     this.sweep.visible = color !== null;
-    if (color) this.sweep.material.color.set(color);
-    // Shadows read darker on light paper; keep them soft on dark paper.
-    this.shadows.opacity = color === null ? 0.7 : 0.85;
+    const paper = this.sweep.material.color;
+    if (color) paper.set(color);
+    const luminance = color ? 0.2126 * paper.r + 0.7152 * paper.g + 0.0722 * paper.b : 0;
+    const light = THREE.MathUtils.smoothstep(luminance, 0.04, 0.6);
+    this.fill.intensity = 0.28 + 0.24 * light;
+    this.rim.intensity = 1.85 - 0.70 * light;
+    this.shadows.opacity = color === null ? 0.72 : 0.94 - 0.12 * light;
   }
 
-  update(renderer: THREE.WebGLRenderer) {
-    this.shadows.update(renderer, this.scene, [this.sweep]);
+  update(renderer: THREE.WebGLRenderer, devices: readonly Device[]) {
+    this.shadows.update(renderer, devices);
   }
 
   dispose() {
